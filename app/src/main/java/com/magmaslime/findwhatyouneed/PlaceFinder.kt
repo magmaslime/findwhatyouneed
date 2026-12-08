@@ -1,6 +1,7 @@
 package com.magmaslime.findwhatyouneed
 
 import android.location.Location
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -24,10 +25,13 @@ sealed class FindResult {
 /** Looks up shops on OpenStreetMap through the free Overpass API (no key needed). */
 object PlaceFinder {
 
+    // Several public Overpass servers; if one is busy or answers garbage, the next one is tried.
     private val endpoints = listOf(
         "https://overpass-api.de/api/interpreter",
-        "https://overpass.kumi.systems/api/interpreter",
-        "https://overpass.private.coffee/api/interpreter"
+        "https://overpass.osm.jp/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter"
     )
 
     private val radiiMeters = listOf(1500, 5000, 15000)
@@ -39,13 +43,10 @@ object PlaceFinder {
             it.longitude = lon
         }
         for (radius in radiiMeters) {
-            val text = fetch(buildQuery(lat, lon, radius, desire))
-                ?: return FindResult.Failed("no connection to the map servers")
-            val places = try {
-                parse(text)
-            } catch (e: Exception) {
-                return FindResult.Failed("the map server talked nonsense")
-            }
+            val problems = ArrayList<String>()
+            val elements = ask(buildQuery(lat, lon, radius, desire), problems)
+                ?: return FindResult.Failed(problems.joinToString(" · "))
+            val places = parse(elements)
             if (places.isNotEmpty()) {
                 val sorted = places.sortedBy { here.distanceTo(it.location()) }
                 return FindResult.Found(sorted.take(20))
@@ -60,9 +61,14 @@ object PlaceFinder {
         return "[out:json][timeout:25];($parts);out center;"
     }
 
-    private fun fetch(query: String): String? {
+    /**
+     * Returns the "elements" array from the first server that gives a proper answer.
+     * Otherwise returns null and lists what each server did wrong in [problems].
+     */
+    private fun ask(query: String, problems: MutableList<String>): JSONArray? {
         val body = "data=" + URLEncoder.encode(query, "UTF-8")
         for (endpoint in endpoints) {
+            val host = URL(endpoint).host
             var conn: HttpURLConnection? = null
             try {
                 conn = URL(endpoint).openConnection() as HttpURLConnection
@@ -70,14 +76,35 @@ object PlaceFinder {
                 conn.connectTimeout = 10_000
                 conn.readTimeout = 35_000
                 conn.doOutput = true
-                conn.setRequestProperty("User-Agent", "FindWhatYouNeed/1.0 (Android joke compass)")
+                conn.setRequestProperty("User-Agent", "FindWhatYouNeed/1.1 (Android joke compass)")
+                conn.setRequestProperty("Accept", "application/json")
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode == 200) {
-                    return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val code = conn.responseCode
+                if (code != 200) {
+                    problems.add("$host $code")
+                    continue
                 }
+                val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = try {
+                    JSONObject(text)
+                } catch (e: Exception) {
+                    val start = text.trim().take(24).replace('\n', ' ')
+                    problems.add("$host sent \"$start\"")
+                    continue
+                }
+                if (json.optString("remark").contains("error", ignoreCase = true)) {
+                    problems.add("$host busy")
+                    continue
+                }
+                val elements = json.optJSONArray("elements")
+                if (elements == null) {
+                    problems.add("$host empty")
+                    continue
+                }
+                return elements
             } catch (e: IOException) {
-                // try the next server
+                problems.add("$host ${e.javaClass.simpleName}")
             } finally {
                 conn?.disconnect()
             }
@@ -85,23 +112,14 @@ object PlaceFinder {
         return null
     }
 
-    private fun parse(text: String): List<Place> {
-        val elements = JSONObject(text).optJSONArray("elements") ?: return emptyList()
+    private fun parse(elements: JSONArray): List<Place> {
         val out = ArrayList<Place>()
         for (i in 0 until elements.length()) {
             val o = elements.optJSONObject(i) ?: continue
-            val center = o.optJSONObject("center")
-            val lat: Double
-            val lon: Double
-            if (o.has("lat") && o.has("lon")) {
-                lat = o.getDouble("lat")
-                lon = o.getDouble("lon")
-            } else if (center != null) {
-                lat = center.getDouble("lat")
-                lon = center.getDouble("lon")
-            } else {
-                continue
-            }
+            val point = if (o.has("lat")) o else o.optJSONObject("center") ?: continue
+            val lat = point.optDouble("lat")
+            val lon = point.optDouble("lon")
+            if (lat.isNaN() || lon.isNaN()) continue
             val tags = o.optJSONObject("tags") ?: continue
             val kind = kindOf(tags)
             val name = tags.optString("name").ifBlank { tags.optString("brand") }.ifBlank { kind }

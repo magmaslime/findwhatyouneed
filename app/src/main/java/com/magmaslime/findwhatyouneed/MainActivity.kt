@@ -551,8 +551,8 @@ class MainActivity : Activity(), SensorEventListener {
                 quip(Quips.nothing())
             }
             is FindResult.Failed -> {
-                quip("The seas are rough (${result.reason}). Retrying…")
-                main.postDelayed({ maybeFetch(force = true) }, 8000L)
+                quip("Map servers failed: ${result.reason}. Retrying…")
+                main.postDelayed({ maybeFetch(force = true) }, 15_000L)
             }
         }
         renderTarget()
