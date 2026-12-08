@@ -1,0 +1,8 @@
+<resources>
+    <style name="Compass" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:colorAccent">#FFFF453A</item>
+    </style>
+</resources>
