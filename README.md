@@ -9,7 +9,12 @@ A joke compass app. Like a certain pirate's compass, it doesn't point north: it 
 - Your position comes from the phone's GPS, the direction from its compass sensor.
 - Shops come from OpenStreetMap (free Overpass API, no key): konbini, liquor shops, tobacco shops, supermarkets, bars.
 - The red needle points to the closest match. Tap the hidden bar to reveal the shop, tap again for walking directions in Google Maps.
-- **Change category** cycles Beer + Ciggies / Beer / Ciggies. **Next spot** picks the next closest. Tap **Unit** to switch m / ft.
+- **Change category** cycles Beer + Ciggies / Beer / Ciggies. **Next spot** picks the next closest. Tap **Unit** to switch steps / m / ft.
+- **Lock-on buzz:** the phone vibrates when you face the target and the ring glows brighter.
+- **Treasure found:** within 30 m the needle spins, the phone buzzes and the shop is revealed.
+- **Open now only:** shops the map lists as closed right now are skipped (unknown hours are kept).
+- **Instant start:** the last spots found are remembered, so the needle points right away.
+- **Drunk mode:** the needle sways more as the night goes on. Tap the label to switch it off.
 
 ## Building
 

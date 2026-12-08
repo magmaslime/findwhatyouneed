@@ -9,10 +9,42 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
-data class Place(val name: String, val kind: String, val lat: Double, val lon: Double) {
+data class Place(
+    val name: String,
+    val kind: String,
+    val lat: Double,
+    val lon: Double,
+    /** Raw OpenStreetMap opening_hours value, "" if the map doesn't say. */
+    val hours: String = ""
+) {
     fun location(): Location = Location("osm").also {
         it.latitude = lat
         it.longitude = lon
+    }
+
+    fun openState(): OpeningHours.State = OpeningHours.state(hours)
+
+    /** Short label for the screen, or "" when the hours are unknown. */
+    fun hoursLabel(): String = when {
+        hours.trim() == "24/7" -> "OPEN 24/7"
+        openState() == OpeningHours.State.OPEN -> "OPEN NOW"
+        else -> ""
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("name", name)
+        .put("kind", kind)
+        .put("lat", lat)
+        .put("lon", lon)
+        .put("hours", hours)
+
+    companion object {
+        fun fromJson(o: JSONObject): Place? {
+            val lat = o.optDouble("lat")
+            val lon = o.optDouble("lon")
+            if (lat.isNaN() || lon.isNaN()) return null
+            return Place(o.optString("name"), o.optString("kind"), lat, lon, o.optString("hours"))
+        }
     }
 }
 
@@ -46,7 +78,8 @@ object PlaceFinder {
             val problems = ArrayList<String>()
             val elements = ask(buildQuery(lat, lon, radius, desire), problems)
                 ?: return FindResult.Failed(problems.joinToString(" · "))
-            val places = parse(elements)
+            // "open now only": drop shops the map says are closed right now
+            val places = parse(elements).filter { it.openState() != OpeningHours.State.CLOSED }
             if (places.isNotEmpty()) {
                 val sorted = places.sortedBy { here.distanceTo(it.location()) }
                 return FindResult.Found(sorted.take(20))
@@ -123,7 +156,7 @@ object PlaceFinder {
             val tags = o.optJSONObject("tags") ?: continue
             val kind = kindOf(tags)
             val name = tags.optString("name").ifBlank { tags.optString("brand") }.ifBlank { kind }
-            out.add(Place(name, kind, lat, lon))
+            out.add(Place(name, kind, lat, lon, tags.optString("opening_hours")))
         }
         return out
     }

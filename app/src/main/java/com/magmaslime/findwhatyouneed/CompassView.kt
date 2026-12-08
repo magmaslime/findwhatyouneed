@@ -35,11 +35,29 @@ class CompassView(context: Context) : View(context) {
             kick()
         }
 
+    /** True while the needle lines up with where you're facing: the ring glows brighter. */
+    var locked = false
+        set(value) {
+            if (field != value) {
+                field = value
+                kick()
+            }
+        }
+
+    /** Drunk mode, 0 = steady, 1 = staggering. The needle sways this much. */
+    var wobble = 0f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            kick()
+        }
+
     private var dial = 0f
     private var dialVel = 0f
     private var needle = 0f
     private var needleVel = 0f
     private var spinClock = 0f
+    private var wobbleClock = 0f
+    private var celebrateLeft = 0f
     private var lastFrameNs = 0L
     private var animating = false
 
@@ -71,6 +89,12 @@ class CompassView(context: Context) : View(context) {
 
     fun shake() {
         needleVel += if (Random.nextBoolean()) 900f else -900f
+        kick()
+    }
+
+    /** Treasure found: the needle spins like crazy and the ring pulses for a few seconds. */
+    fun celebrate() {
+        celebrateLeft = 3f
         kick()
     }
 
@@ -107,13 +131,19 @@ class CompassView(context: Context) : View(context) {
         if (r <= 0f) return
         step()
 
-        // soft red glow outside the ring
+        // soft red glow outside the ring: brighter when locked on, pulsing when celebrating
+        val glow = when {
+            celebrateLeft > 0f -> 1.6f + 1.4f * sin(celebrateLeft * 14f)
+            locked -> 2.6f
+            else -> 1f
+        }
         for (i in 3 downTo 1) {
-            glowPaint.strokeWidth = r * 0.028f + i * r * 0.04f
-            glowPaint.alpha = 14 + (3 - i) * 16
+            glowPaint.strokeWidth = r * 0.028f + i * r * 0.04f * (if (locked) 1.3f else 1f)
+            glowPaint.alpha = ((14 + (3 - i) * 16) * glow).toInt().coerceIn(0, 255)
             canvas.drawCircle(cx, cy, r, glowPaint)
         }
         canvas.drawCircle(cx, cy, r, facePaint)
+        ringPaint.strokeWidth = r * (if (locked) 0.04f else 0.028f)
         canvas.drawCircle(cx, cy, r, ringPaint)
 
         // dial: ticks and N/E/S/W, turning with real north
@@ -197,17 +227,25 @@ class CompassView(context: Context) : View(context) {
 
         val b = bearing
         val needleSettled: Boolean
-        if (b == null) {
+        if (celebrateLeft > 0f) {
+            celebrateLeft -= dt
+            needleVel += (1100f - needleVel) * 4f * dt
+            needle = norm(needle + needleVel * dt)
+            needleSettled = false
+        } else if (b == null) {
             spinClock += dt
             val wanted = 320f * sin(spinClock * 0.8f) + 170f * sin(spinClock * 2.9f + 1f)
             needleVel += (wanted - needleVel) * 3f * dt
             needle = norm(needle + needleVel * dt)
             needleSettled = false
         } else {
-            val err = angleDiff(b - heading, needle)
+            // drunk mode: the target the needle chases sways from side to side
+            wobbleClock += dt
+            val sway = wobble * (20f * sin(wobbleClock * 1.3f) + 10f * sin(wobbleClock * 3.7f + 0.5f))
+            val err = angleDiff(b - heading + sway, needle)
             needleVel += (err * 45f - needleVel * 6.5f) * dt
             needle = norm(needle + needleVel * dt)
-            needleSettled = abs(err) < 0.3f && abs(needleVel) < 1f
+            needleSettled = wobble <= 0f && abs(err) < 0.3f && abs(needleVel) < 1f
         }
         animating = !(needleSettled && abs(dialErr) < 0.3f && abs(dialVel) < 1f)
     }

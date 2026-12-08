@@ -45,4 +45,16 @@ object Quips {
     fun patience() = "Patience. The compass is still deciding."
 
     fun next(n: Int) = if (n == 1) "Back to the closest one." else "Not that one? Option #$n it is."
+
+    fun fromMemory() = "Pointing at the spots it remembers while it checks for fresh ones…"
+
+    fun arrived(d: Desire) = when (d) {
+        Desire.BEER -> any("TREASURE FOUND. Go get that cold one.", "You made it. Kanpai!")
+        Desire.CIGGIES -> any("TREASURE FOUND. Smoke 'em if you got 'em. Now you can.", "You made it. Don't forget a lighter.")
+        Desire.BOTH -> any("TREASURE FOUND. All your vices, one door.", "You made it, captain. Both await inside.")
+    }
+
+    fun drunkOn() = "Drunk mode on. The needle drinks as the night goes on."
+
+    fun drunkOff() = "Drunk mode off. The needle sobers up instantly. Unlike you."
 }

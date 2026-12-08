@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -17,9 +18,13 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -28,6 +33,9 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -39,17 +47,31 @@ import kotlin.math.sin
 
 class MainActivity : Activity(), SensorEventListener {
 
+    companion object {
+        private const val UNIT_STEPS = 0
+        private const val UNIT_M = 1
+        private const val UNIT_FT = 2
+        private const val STEP_M = 0.75f          // average step length
+        private const val ARRIVE_M = 30f          // "treasure found" radius
+        private const val LOCK_DEG = 10f          // needle counts as lined up within this
+        private const val UNLOCK_DEG = 25f        // must swing this far off before buzzing again
+        private const val CACHE_MAX_AGE_MS = 12 * 3600_000L
+        private const val REFRESH_MS = 15 * 60_000L
+    }
+
     // colors
     private val bg = Color.rgb(0x0C, 0x0D, 0x10)
     private val card = Color.rgb(0x1A, 0x1C, 0x21)
     private val dim = Color.rgb(0x7E, 0x83, 0x8C)
     private val faint = Color.rgb(0x4A, 0x4E, 0x57)
     private val fg = Color.rgb(0xF2, 0xF3, 0xF5)
+    private val red = Color.rgb(0xFF, 0x45, 0x3A)
     private val hiddenBlocks = "█".repeat(14)
 
     // views
     private lateinit var compass: CompassView
     private lateinit var categoryText: TextView
+    private lateinit var drunkText: TextView
     private lateinit var distanceText: TextView
     private lateinit var revealBox: TextView
     private lateinit var revealHint: TextView
@@ -59,26 +81,33 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var quipText: TextView
 
     // system
+    private lateinit var prefs: SharedPreferences
     private lateinit var sensors: SensorManager
     private lateinit var locations: LocationManager
+    private var vibrator: Vibrator? = null
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
     // state
     private var desire = Desire.BOTH
-    private var imperial = false
+    private var unit = UNIT_STEPS
+    private var drunkMode = true
     private var here: Location? = null
     private var declination = 0f
     private var headingX = 1f
     private var headingY = 0f
     private var trueHeading = 0f
+    private var headingReady = false
     private var places: List<Place> = emptyList()
     private var pick = 0
     private var revealedTarget: Place? = null
+    private var arrivedAt: Place? = null
+    private var lockArmed = true
     private var fetching = false
     private var refetchWanted = false
     private var fetchedAt: Location? = null
     private var fetchedFor: Desire? = null
+    private var fetchedTime = 0L
     private var askedPermission = false
     private var lastNumbersNs = 0L
 
@@ -104,31 +133,47 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+    /** Once a minute: update drunk mode for the time of night and refresh stale results. */
+    private val minuteTick = object : Runnable {
+        override fun run() {
+            refreshDrunk()
+            maybeFetch()
+            main.postDelayed(this, 60_000L)
+        }
+    }
+
     // ---------------------------------------------------------------- lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val prefs = getPreferences(MODE_PRIVATE)
+        prefs = getPreferences(MODE_PRIVATE)
         desire = Desire.values().getOrNull(prefs.getInt("desire", 0)) ?: Desire.BOTH
-        imperial = prefs.getBoolean("imperial", false)
+        unit = prefs.getInt("unit", UNIT_STEPS).coerceIn(UNIT_STEPS, UNIT_FT)
+        drunkMode = prefs.getBoolean("drunk", true)
         sensors = getSystemService(SENSOR_SERVICE) as SensorManager
         locations = getSystemService(LOCATION_SERVICE) as LocationManager
+        vibrator = findVibrator()
         setContentView(buildUi())
         refreshCategory()
+        refreshDrunk()
+        places = loadCache(desire)
         renderTarget()
-        quip(Quips.searching())
+        quip(if (places.isNotEmpty()) Quips.fromMemory() else Quips.searching())
     }
 
     override fun onResume() {
         super.onResume()
         startSensors()
         startLocation()
+        main.removeCallbacks(minuteTick)
+        main.post(minuteTick)
     }
 
     override fun onPause() {
         super.onPause()
         sensors.unregisterListener(this)
+        main.removeCallbacks(minuteTick)
         try {
             locations.removeUpdates(locationListener)
         } catch (e: Exception) {
@@ -154,6 +199,11 @@ class MainActivity : Activity(), SensorEventListener {
         root.addView(label("WHAT YOU WANT MOST", 11f, dim, spacing = 0.3f), wrap())
         categoryText = label("", 18f, fg, bold = true)
         root.addView(categoryText, wrap(top = 4))
+        drunkText = label("", 10f, dim, spacing = 0.2f).apply {
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { toggleDrunk() }
+        }
+        root.addView(drunkText, wrap(top = 2))
 
         compass = CompassView(this).apply {
             setOnClickListener {
@@ -165,6 +215,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         distanceText = label("···", 54f, fg).apply {
             typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            maxLines = 1
         }
         root.addView(distanceText, wrap())
 
@@ -183,7 +234,7 @@ class MainActivity : Activity(), SensorEventListener {
         headingValue = stat(stats, "HEADING")
         bearingValue = stat(stats, "BEARING")
         unitValue = stat(stats, "UNIT")
-        (unitValue.parent as View).setOnClickListener { toggleUnits() }
+        (unitValue.parent as View).setOnClickListener { cycleUnits() }
         root.addView(stats, full(top = 14))
 
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -275,8 +326,9 @@ class MainActivity : Activity(), SensorEventListener {
         val me = here
         if (t == null || me == null) {
             compass.bearing = null
+            compass.locked = false
             val searchedAndEmpty = fetchedAt != null && fetchedFor == desire && places.isEmpty() && !fetching
-            distanceText.text = if (searchedAndEmpty) "∞" else "···"
+            setDistance(if (searchedAndEmpty) "∞" else "···", fg)
             revealBox.text = hiddenBlocks
             revealBox.setTextColor(faint)
             revealHint.text = "TAP TO REVEAL"
@@ -286,7 +338,8 @@ class MainActivity : Activity(), SensorEventListener {
             if (revealedTarget == t) {
                 revealBox.text = t.name
                 revealBox.setTextColor(fg)
-                revealHint.text = "${t.kind.uppercase(Locale.US)}  ·  TAP TO NAVIGATE"
+                val parts = listOf(t.kind.uppercase(Locale.US), t.hoursLabel(), "TAP TO NAVIGATE")
+                revealHint.text = parts.filter { it.isNotEmpty() }.joinToString("  ·  ")
             } else {
                 revealBox.text = hiddenBlocks
                 revealBox.setTextColor(faint)
@@ -294,6 +347,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }
         updateNumbers(throttled = false)
+        checkLockAndArrival()
     }
 
     private fun updateNumbers(throttled: Boolean) {
@@ -301,19 +355,139 @@ class MainActivity : Activity(), SensorEventListener {
         if (throttled && now - lastNumbersNs < 200_000_000L) return
         lastNumbersNs = now
         headingValue.text = "${trueHeading.roundToInt() % 360}°"
-        unitValue.text = if (imperial) "FT" else "M"
+        unitValue.text = when (unit) {
+            UNIT_M -> "M"
+            UNIT_FT -> "FT"
+            else -> "STEPS"
+        }
         val t = target() ?: return
         val me = here ?: return
         val b = norm(me.bearingTo(t.location()))
         bearingValue.text = "${b.roundToInt() % 360}°"
-        distanceText.text = formatDistance(me.distanceTo(t.location()))
+        val meters = me.distanceTo(t.location())
+        if (meters <= ARRIVE_M) setDistance("FOUND IT", red) else setDistance(formatDistance(meters), fg)
     }
 
-    private fun formatDistance(meters: Float): String = if (imperial) {
-        val feet = meters * 3.28084f
-        if (feet < 1000f) "${feet.roundToInt()}ft" else String.format(Locale.US, "%.1fmi", meters / 1609.344f)
-    } else {
-        if (meters < 1000f) "${meters.roundToInt()}m" else String.format(Locale.US, "%.1fkm", meters / 1000f)
+    private fun setDistance(text: String, color: Int) {
+        if (distanceText.text.toString() != text) {
+            distanceText.text = text
+            distanceText.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (text.length > 9) 42f else 54f)
+        }
+        distanceText.setTextColor(color)
+    }
+
+    private fun formatDistance(meters: Float): String = when (unit) {
+        UNIT_FT -> {
+            val feet = meters * 3.28084f
+            if (feet < 1000f) "${feet.roundToInt()}ft" else String.format(Locale.US, "%.1fmi", meters / 1609.344f)
+        }
+        UNIT_M -> {
+            if (meters < 1000f) "${meters.roundToInt()}m" else String.format(Locale.US, "%.1fkm", meters / 1000f)
+        }
+        else -> {
+            val steps = (meters / STEP_M).roundToInt()
+            String.format(Locale.US, "%,d %s", steps, if (steps == 1) "step" else "steps")
+        }
+    }
+
+    // ---------------------------------------------------------------- lock-on buzz + treasure found
+
+    private fun checkLockAndArrival() {
+        val t = target()
+        val me = here
+        if (t == null || me == null) {
+            compass.locked = false
+            return
+        }
+        val meters = me.distanceTo(t.location())
+        if (meters <= ARRIVE_M) {
+            compass.locked = false
+            if (arrivedAt != t) {
+                arrivedAt = t
+                revealedTarget = t
+                compass.celebrate()
+                buzz(longArrayOf(0, 90, 70, 90, 70, 450))
+                quip(Quips.arrived(desire))
+                renderTarget()
+            }
+            return
+        }
+        if (arrivedAt == t && meters > ARRIVE_M * 3) arrivedAt = null
+        if (!headingReady) return
+        val off = abs(angleDiff(norm(me.bearingTo(t.location())), trueHeading))
+        if (off < LOCK_DEG) {
+            compass.locked = true
+            if (lockArmed) {
+                lockArmed = false
+                buzz(longArrayOf(0, 35, 70, 35))
+            }
+        } else {
+            compass.locked = false
+            if (off > UNLOCK_DEG) lockArmed = true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun findVibrator(): Vibrator? = try {
+        if (Build.VERSION.SDK_INT >= 31) {
+            (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+        } else {
+            getSystemService(VIBRATOR_SERVICE) as Vibrator
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun buzz(pattern: LongArray) {
+        val v = vibrator ?: return
+        try {
+            if (!v.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                v.vibrate(pattern, -1)
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---------------------------------------------------------------- drunk mode
+
+    private fun drunkLevel(hour: Int): Float = when (hour) {
+        in 6..17 -> 0f
+        18 -> 0.1f
+        19 -> 0.2f
+        20 -> 0.3f
+        21 -> 0.45f
+        22 -> 0.55f
+        23 -> 0.7f
+        0 -> 0.8f
+        1 -> 0.9f
+        2, 3, 4 -> 1f
+        5 -> 0.6f
+        else -> 0f
+    }
+
+    private fun drunkName(level: Float): String = when {
+        level <= 0f -> "SOBER"
+        level < 0.35f -> "WARMING UP"
+        level < 0.65f -> "TIPSY"
+        level < 0.95f -> "WOBBLY"
+        else -> "LEGLESS"
+    }
+
+    private fun refreshDrunk() {
+        val level = if (drunkMode) drunkLevel(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) else 0f
+        compass.wobble = level
+        drunkText.text = if (drunkMode) "DRUNK MODE · ${drunkName(level)}" else "DRUNK MODE · OFF"
+    }
+
+    private fun toggleDrunk() {
+        drunkMode = !drunkMode
+        prefs.edit().putBoolean("drunk", drunkMode).apply()
+        refreshDrunk()
+        quip(if (drunkMode) Quips.drunkOn() else Quips.drunkOff())
     }
 
     // ---------------------------------------------------------------- actions
@@ -343,8 +517,10 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun changeCategory() {
         desire = desire.next()
-        getPreferences(MODE_PRIVATE).edit().putInt("desire", desire.ordinal).apply()
-        places = emptyList()
+        prefs.edit().putInt("desire", desire.ordinal).apply()
+        places = loadCache(desire)
+        val me = here
+        if (me != null) places = places.sortedBy { me.distanceTo(it.location()) }
         pick = 0
         revealedTarget = null
         refreshCategory()
@@ -364,9 +540,9 @@ class MainActivity : Activity(), SensorEventListener {
         renderTarget()
     }
 
-    private fun toggleUnits() {
-        imperial = !imperial
-        getPreferences(MODE_PRIVATE).edit().putBoolean("imperial", imperial).apply()
+    private fun cycleUnits() {
+        unit = (unit + 1) % 3
+        prefs.edit().putInt("unit", unit).apply()
         renderTarget()
     }
 
@@ -442,8 +618,10 @@ class MainActivity : Activity(), SensorEventListener {
         headingY += (sin(azimuth) - headingY) * k
         val magnetic = Math.toDegrees(atan2(headingY, headingX).toDouble()).toFloat()
         trueHeading = norm(magnetic + declination)
+        headingReady = true
         compass.heading = trueHeading
         updateNumbers(throttled = true)
+        checkLockAndArrival()
     }
 
     // ---------------------------------------------------------------- location
@@ -471,7 +649,7 @@ class MainActivity : Activity(), SensorEventListener {
             try {
                 if (!locations.isProviderEnabled(provider)) continue
                 anyOn = true
-                locations.requestLocationUpdates(provider, 2000L, 5f, locationListener, Looper.getMainLooper())
+                locations.requestLocationUpdates(provider, 2000L, 3f, locationListener, Looper.getMainLooper())
                 locations.getLastKnownLocation(provider)?.let { onNewLocation(it) }
             } catch (e: Exception) {
                 // provider missing or permission only coarse: fine, use the other one
@@ -501,6 +679,11 @@ class MainActivity : Activity(), SensorEventListener {
         declination = GeomagneticField(
             loc.latitude.toFloat(), loc.longitude.toFloat(), loc.altitude.toFloat(), System.currentTimeMillis()
         ).declination
+        if (places.isNotEmpty() && fetchedFor != desire) {
+            // remembered spots from another town are no use
+            val nearest = places.minOf { loc.distanceTo(it.location()) }
+            if (nearest > 20_000f) places = emptyList()
+        }
         if (pick == 0 && places.isNotEmpty()) {
             places = places.sortedBy { loc.distanceTo(it.location()) }
         }
@@ -517,7 +700,8 @@ class MainActivity : Activity(), SensorEventListener {
             return
         }
         val last = fetchedAt
-        if (!force && last != null && fetchedFor == desire && last.distanceTo(loc) < 300f) return
+        val fresh = System.currentTimeMillis() - fetchedTime < REFRESH_MS
+        if (!force && last != null && fetchedFor == desire && fresh && last.distanceTo(loc) < 300f) return
         fetching = true
         val wanted = desire
         io.execute {
@@ -538,16 +722,22 @@ class MainActivity : Activity(), SensorEventListener {
             is FindResult.Found -> {
                 fetchedAt = loc
                 fetchedFor = wanted
+                fetchedTime = System.currentTimeMillis()
                 val me = here ?: loc
+                val wasEmpty = places.isEmpty()
+                val oldTarget = target()
                 places = result.places.sortedBy { me.distanceTo(it.location()) }
                 pick = 0
-                quip(Quips.found(wanted))
+                saveCache(wanted, places)
+                if (wasEmpty || oldTarget != target()) quip(Quips.found(wanted))
             }
             is FindResult.NothingNearby -> {
                 fetchedAt = loc
                 fetchedFor = wanted
+                fetchedTime = System.currentTimeMillis()
                 places = emptyList()
                 pick = 0
+                saveCache(wanted, places)
                 quip(Quips.nothing())
             }
             is FindResult.Failed -> {
@@ -560,6 +750,42 @@ class MainActivity : Activity(), SensorEventListener {
             refetchWanted = false
             maybeFetch()
         }
+    }
+
+    // ---------------------------------------------------------------- remembered spots
+
+    private fun saveCache(d: Desire, list: List<Place>) {
+        try {
+            val arr = JSONArray()
+            for (p in list) arr.put(p.toJson())
+            val o = JSONObject().put("t", System.currentTimeMillis()).put("places", arr)
+            prefs.edit().putString("cache_${d.name}", o.toString()).apply()
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun loadCache(d: Desire): List<Place> {
+        val raw = prefs.getString("cache_${d.name}", null) ?: return emptyList()
+        return try {
+            val o = JSONObject(raw)
+            if (System.currentTimeMillis() - o.optLong("t") > CACHE_MAX_AGE_MS) {
+                emptyList()
+            } else {
+                val arr = o.getJSONArray("places")
+                (0 until arr.length())
+                    .mapNotNull { Place.fromJson(arr.getJSONObject(it)) }
+                    .filter { it.openState() != OpeningHours.State.CLOSED }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun angleDiff(target: Float, current: Float): Float {
+        var d = (target - current) % 360f
+        if (d > 180f) d -= 360f
+        if (d < -180f) d += 360f
+        return d
     }
 
     private fun norm(a: Float): Float = ((a % 360f) + 360f) % 360f
