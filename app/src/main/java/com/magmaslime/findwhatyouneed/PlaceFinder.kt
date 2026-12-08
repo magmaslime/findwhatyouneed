@@ -27,9 +27,9 @@ object PlaceFinder {
 
     // Several public Overpass servers; if one is busy or answers garbage, the next one is tried.
     private val endpoints = listOf(
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
         "https://overpass-api.de/api/interpreter",
         "https://overpass.osm.jp/api/interpreter",
-        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter"
     )
@@ -73,8 +73,8 @@ object PlaceFinder {
             try {
                 conn = URL(endpoint).openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 35_000
+                conn.connectTimeout = 8_000
+                conn.readTimeout = 25_000
                 conn.doOutput = true
                 conn.setRequestProperty("User-Agent", "FindWhatYouNeed/1.1 (Android joke compass)")
                 conn.setRequestProperty("Accept", "application/json")
