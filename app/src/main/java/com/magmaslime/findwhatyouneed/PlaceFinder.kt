@@ -54,8 +54,14 @@ sealed class FindResult {
     data class Failed(val reason: String) : FindResult()
 }
 
-/** Looks up shops on OpenStreetMap through the free Overpass API (no key needed). */
+/**
+ * Finds shops: first in the map bundled with the app (instant, no internet),
+ * and only where that map has nothing (outside Japan/Mongolia) through the free
+ * OpenStreetMap Overpass API.
+ */
 object PlaceFinder {
+
+    private const val OFFLINE_RADIUS_M = 30_000.0
 
     // Several public Overpass servers; if one is busy or answers garbage, the next one is tried.
     private val endpoints = listOf(
@@ -70,6 +76,16 @@ object PlaceFinder {
 
     /** Blocking: call from a background thread. */
     fun find(lat: Double, lon: Double, desire: Desire): FindResult {
+        val offline = OfflineShops.nearest(lat, lon, desire.kinds, OFFLINE_RADIUS_M, 20)
+        if (offline != null) {
+            if (offline.isNotEmpty()) return FindResult.Found(offline)
+            // the bundled map knows this area and there's simply nothing open nearby
+            if (OfflineShops.covers(lat, lon, OFFLINE_RADIUS_M)) return FindResult.NothingNearby
+        }
+        return findOnline(lat, lon, desire)
+    }
+
+    private fun findOnline(lat: Double, lon: Double, desire: Desire): FindResult {
         val here = Location("me").also {
             it.latitude = lat
             it.longitude = lon

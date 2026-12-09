@@ -5,3 +5,6 @@ local.properties
 .idea/
 .DS_Store
 build.log
+app/src/main/assets/shops.bin.gz
+shop-data/
+osm/

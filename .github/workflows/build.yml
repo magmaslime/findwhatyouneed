@@ -15,21 +15,58 @@ concurrency:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - name: Probe map servers
+      # ---- shop map shipped inside the app (rebuilt from OpenStreetMap once a month)
+
+      - name: Pick shop-map month
+        id: month
+        run: echo "m=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore shop map
+        id: shops
+        uses: actions/cache@v4
+        with:
+          path: shop-data/shops.bin.gz
+          key: shops-v1-${{ steps.month.outputs.m }}
+          restore-keys: shops-v1-
+
+      - name: Build shop map from OpenStreetMap
+        if: steps.shops.outputs.cache-hit != 'true'
         continue-on-error: true
+        env:
+          MIN_SHOPS: "20000"
         run: |
-          Q='[out:json][timeout:25];(nwr(around:1500,40.493000,141.488000)[shop~"^(convenience|alcohol)$"];);out center;'
-          for e in https://overpass-api.de/api/interpreter https://overpass.osm.jp/api/interpreter https://maps.mail.ru/osm/tools/overpass/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass.kumi.systems/api/interpreter; do
-            out=$(curl -s --max-time 40 -A "FindWhatYouNeed/1.1 (Android joke compass)" -H "Accept: application/json" \
-              --data-urlencode "data=$Q" -o body.txt -w "%{http_code} %{content_type}" "$e" || echo "curl-failed")
-            start=$(head -c 120 body.txt 2>/dev/null | tr '\n\r' '  ' | sed 's/%/%25/g')
-            count=$(grep -o '"type"' body.txt 2>/dev/null | wc -l)
-            h=$(echo "$e" | cut -d/ -f3)
-            echo "::notice title=$h::$out | elements=$count | $start"
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          python3 -m pip install --quiet --break-system-packages osmium
+          mkdir -p osm shop-data
+          filters=""
+          for v in convenience alcohol beverages wine supermarket tobacco kiosk; do filters="$filters nw/shop=$v"; done
+          for v in pub bar biergarten; do filters="$filters nw/amenity=$v"; done
+          inputs=""
+          for region in asia/japan asia/mongolia; do
+            name=$(basename "$region")
+            curl -sSfL --retry 3 -o "osm/$name.osm.pbf" "https://download.geofabrik.de/$region-latest.osm.pbf"
+            ls -lh "osm/$name.osm.pbf"
+            osmium tags-filter "osm/$name.osm.pbf" $filters -o "osm/$name-shops.osm.pbf" --overwrite
+            rm "osm/$name.osm.pbf"
+            inputs="$inputs osm/$name-shops.osm.pbf"
           done
+          python3 tools/make_shops.py shop-data/shops.bin.gz $inputs
+
+      - name: Add shop map to the app
+        run: |
+          if [ -s shop-data/shops.bin.gz ]; then
+            mkdir -p app/src/main/assets
+            cp shop-data/shops.bin.gz app/src/main/assets/shops.bin.gz
+            python3 tools/check_shops.py shop-data/shops.bin.gz
+          else
+            echo "::warning::No shop map; the app will only use the online maps"
+          fi
 
       - uses: actions/setup-java@v4
         with:

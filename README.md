@@ -7,7 +7,8 @@ A joke compass app. Like a certain pirate's compass, it doesn't point north: it 
 ## How it works
 
 - Your position comes from the phone's GPS, the direction from its compass sensor.
-- Shops come from OpenStreetMap (free Overpass API, no key): konbini, liquor shops, tobacco shops, supermarkets, bars.
+- Shops come from OpenStreetMap: konbini, liquor shops, tobacco shops, supermarkets, bars. Every one in **Japan and Mongolia is saved inside the app**, so finding the nearest is instant and works offline. The GitHub build refreshes that map once a month (`tools/make_shops.py`). Elsewhere it falls back to the online Overpass API.
+- The last position is remembered, so the needle points straight away while GPS warms up.
 - The red needle points to the closest match. Tap the hidden bar to reveal the shop, tap again for walking directions in Google Maps.
 - **Change category** cycles Beer + Ciggies / Beer / Ciggies. **Next spot** picks the next closest. Tap **Unit** to switch steps / m / ft.
 - **Lock-on buzz:** the phone vibrates when you face the target and the ring glows brighter.

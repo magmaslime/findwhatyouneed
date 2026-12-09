@@ -48,6 +48,10 @@ object Quips {
 
     fun fromMemory() = "Pointing at the spots it remembers while it checks for fresh ones…"
 
+    fun locating() = "Getting a fix on your position…"
+
+    fun fromSavedSpot() = "Starting from where you were last. GPS is catching up…"
+
     fun arrived(d: Desire) = when (d) {
         Desire.BEER -> any("TREASURE FOUND. Go get that cold one.", "You made it. Kanpai!")
         Desire.CIGGIES -> any("TREASURE FOUND. Smoke 'em if you got 'em. Now you can.", "You made it. Don't forget a lighter.")

@@ -35,7 +35,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -57,6 +59,8 @@ class MainActivity : Activity(), SensorEventListener {
         private const val UNLOCK_DEG = 25f        // must swing this far off before buzzing again
         private const val CACHE_MAX_AGE_MS = 12 * 3600_000L
         private const val REFRESH_MS = 15 * 60_000L
+        private const val RESEARCH_AFTER_M = 150f     // look again after walking this far
+        private const val SAVED_SPOT_MAX_AGE_MS = 7 * 24 * 3600_000L
     }
 
     // colors
@@ -79,6 +83,7 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var bearingValue: TextView
     private lateinit var unitValue: TextView
     private lateinit var quipText: TextView
+    private lateinit var footerText: TextView
 
     // system
     private lateinit var prefs: SharedPreferences
@@ -110,6 +115,9 @@ class MainActivity : Activity(), SensorEventListener {
     private var fetchedTime = 0L
     private var askedPermission = false
     private var lastNumbersNs = 0L
+    private var lastSaved: Location? = null
+    /** False while we only have a remembered/old position: no buzzing or "found it" on a guess. */
+    private var liveFix = false
 
     private val rot = FloatArray(9)
     private val remapped = FloatArray(9)
@@ -155,11 +163,18 @@ class MainActivity : Activity(), SensorEventListener {
         locations = getSystemService(LOCATION_SERVICE) as LocationManager
         vibrator = findVibrator()
         setContentView(buildUi())
+        // load the bundled shop map first; searches queue up behind it on the same thread
+        io.execute {
+            OfflineShops.load(applicationContext)
+            main.post { if (!isDestroyed) refreshFooter() }
+        }
         refreshCategory()
         refreshDrunk()
+        refreshFooter()
         places = loadCache(desire)
+        quip(Quips.locating())
+        if (restoreSavedSpot()) quip(Quips.fromSavedSpot())
         renderTarget()
-        quip(if (places.isNotEmpty()) Quips.fromMemory() else Quips.searching())
     }
 
     override fun onResume() {
@@ -258,11 +273,19 @@ class MainActivity : Activity(), SensorEventListener {
         }
         root.addView(quipText, full(top = 2))
 
-        root.addView(
-            label("Pirates 20+ only · Map data © OpenStreetMap contributors", 9f, faint),
-            wrap(top = 8)
-        )
+        footerText = label("", 9f, faint)
+        root.addView(footerText, wrap(top = 8))
         return root
+    }
+
+    private fun refreshFooter() {
+        val map = if (OfflineShops.ready) {
+            val month = SimpleDateFormat("MMM yyyy", Locale.US).format(Date(OfflineShops.builtAtMs))
+            String.format(Locale.US, "%,d shops saved on phone (%s)", OfflineShops.count, month)
+        } else {
+            "online shop map"
+        }
+        footerText.text = "Pirates 20+ only · $map · © OpenStreetMap contributors"
     }
 
     private fun stat(row: LinearLayout, name: String): TextView {
@@ -395,7 +418,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun checkLockAndArrival() {
         val t = target()
         val me = here
-        if (t == null || me == null) {
+        if (t == null || me == null || !liveFix) {
             compass.locked = false
             return
         }
@@ -644,18 +667,59 @@ class MainActivity : Activity(), SensorEventListener {
             }
             return
         }
+        // 1) instant: the freshest position any app on the phone got recently
+        val lastKnown = ArrayList<Location>()
+        for (provider in listOf(
+            LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER
+        ) + fusedProvider()) {
+            try {
+                locations.getLastKnownLocation(provider)?.let { lastKnown.add(it) }
+            } catch (e: Exception) {
+            }
+        }
+        lastKnown.sortedBy { it.time }.forEach { onNewLocation(it) }
+
+        // 2) live: Wi-Fi/cell (fast, rough) + fused (phone's best guess) + GPS (slow, precise)
         var anyOn = false
-        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+        for (provider in listOf(LocationManager.NETWORK_PROVIDER) + fusedProvider() + LocationManager.GPS_PROVIDER) {
             try {
                 if (!locations.isProviderEnabled(provider)) continue
                 anyOn = true
-                locations.requestLocationUpdates(provider, 2000L, 3f, locationListener, Looper.getMainLooper())
-                locations.getLastKnownLocation(provider)?.let { onNewLocation(it) }
+                locations.requestLocationUpdates(provider, 1000L, 2f, locationListener, Looper.getMainLooper())
             } catch (e: Exception) {
-                // provider missing or permission only coarse: fine, use the other one
+                // provider missing or permission only coarse: fine, use the others
             }
         }
         if (!anyOn) quip("Location is switched off. Turn it on, landlubber.")
+    }
+
+    private fun fusedProvider(): List<String> =
+        if (Build.VERSION.SDK_INT >= 31) listOf(LocationManager.FUSED_PROVIDER) else emptyList()
+
+    /** Start from where the phone was last time, so the needle can point before GPS wakes up. */
+    private fun restoreSavedSpot(): Boolean {
+        val time = prefs.getLong("spot_time", 0L)
+        if (time == 0L || System.currentTimeMillis() - time > SAVED_SPOT_MAX_AGE_MS) return false
+        val loc = Location("saved").apply {
+            latitude = Double.fromBits(prefs.getLong("spot_lat", 0L))
+            longitude = Double.fromBits(prefs.getLong("spot_lon", 0L))
+            this.time = time
+        }
+        lastSaved = loc
+        onNewLocation(loc)
+        return true
+    }
+
+    private fun saveSpot(loc: Location) {
+        if (loc.provider == "saved") return
+        val prev = lastSaved
+        if (prev != null && loc.time - prev.time < 30_000L && loc.distanceTo(prev) < 25f) return
+        lastSaved = loc
+        prefs.edit()
+            .putLong("spot_lat", loc.latitude.toRawBits())
+            .putLong("spot_lon", loc.longitude.toRawBits())
+            .putLong("spot_time", loc.time)
+            .apply()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -676,6 +740,8 @@ class MainActivity : Activity(), SensorEventListener {
             if (muchWorse && loc.time - prev.time < 10_000L) return
         }
         here = loc
+        liveFix = loc.provider != "saved" && System.currentTimeMillis() - loc.time < 120_000L
+        saveSpot(loc)
         declination = GeomagneticField(
             loc.latitude.toFloat(), loc.longitude.toFloat(), loc.altitude.toFloat(), System.currentTimeMillis()
         ).declination
@@ -701,7 +767,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         val last = fetchedAt
         val fresh = System.currentTimeMillis() - fetchedTime < REFRESH_MS
-        if (!force && last != null && fetchedFor == desire && fresh && last.distanceTo(loc) < 300f) return
+        if (!force && last != null && fetchedFor == desire && fresh && last.distanceTo(loc) < RESEARCH_AFTER_M) return
         fetching = true
         val wanted = desire
         io.execute {
@@ -727,7 +793,9 @@ class MainActivity : Activity(), SensorEventListener {
                 val wasEmpty = places.isEmpty()
                 val oldTarget = target()
                 places = result.places.sortedBy { me.distanceTo(it.location()) }
-                pick = 0
+                // if you chose "next spot", keep pointing at that one after a re-search
+                val kept = if (pick != 0 && oldTarget != null) places.indexOf(oldTarget) else -1
+                pick = if (kept >= 0) kept else 0
                 saveCache(wanted, places)
                 if (wasEmpty || oldTarget != target()) quip(Quips.found(wanted))
             }
@@ -741,7 +809,8 @@ class MainActivity : Activity(), SensorEventListener {
                 quip(Quips.nothing())
             }
             is FindResult.Failed -> {
-                quip("Map servers failed: ${result.reason}. Retrying…")
+                // only happens outside the bundled map (not Japan/Mongolia)
+                quip("Outside the saved map and the online maps are down. Retrying…")
                 main.postDelayed({ maybeFetch(force = true) }, 15_000L)
             }
         }
