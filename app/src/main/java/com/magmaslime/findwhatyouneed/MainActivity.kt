@@ -61,6 +61,7 @@ class MainActivity : Activity(), SensorEventListener {
         private const val REFRESH_MS = 15 * 60_000L
         private const val RESEARCH_AFTER_M = 150f     // look again after walking this far
         private const val SAVED_SPOT_MAX_AGE_MS = 7 * 24 * 3600_000L
+        private const val DETECTOR_M = 100f           // metal-detector beeps start here
     }
 
     // colors
@@ -116,6 +117,9 @@ class MainActivity : Activity(), SensorEventListener {
     private var askedPermission = false
     private var lastNumbersNs = 0L
     private var lastSaved: Location? = null
+    private lateinit var sfx: Sfx
+    private lateinit var soundText: TextView
+    private var lastResultWasNothing = false
     /** False while we only have a remembered/old position: no buzzing or "found it" on a guess. */
     private var liveFix = false
 
@@ -162,7 +166,10 @@ class MainActivity : Activity(), SensorEventListener {
         sensors = getSystemService(SENSOR_SERVICE) as SensorManager
         locations = getSystemService(LOCATION_SERVICE) as LocationManager
         vibrator = findVibrator()
+        sfx = Sfx(this)
+        sfx.enabled = prefs.getBoolean("sound", true)
         setContentView(buildUi())
+        refreshSound()
         // load the bundled shop map first; searches queue up behind it on the same thread
         io.execute {
             OfflineShops.load(applicationContext)
@@ -183,12 +190,15 @@ class MainActivity : Activity(), SensorEventListener {
         startLocation()
         main.removeCallbacks(minuteTick)
         main.post(minuteTick)
+        main.removeCallbacks(detectorTick)
+        main.postDelayed(detectorTick, 1000L)
     }
 
     override fun onPause() {
         super.onPause()
         sensors.unregisterListener(this)
         main.removeCallbacks(minuteTick)
+        main.removeCallbacks(detectorTick)
         try {
             locations.removeUpdates(locationListener)
         } catch (e: Exception) {
@@ -199,6 +209,7 @@ class MainActivity : Activity(), SensorEventListener {
         super.onDestroy()
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
+        sfx.release()
     }
 
     // ---------------------------------------------------------------- UI
@@ -214,15 +225,27 @@ class MainActivity : Activity(), SensorEventListener {
         root.addView(label("WHAT YOU WANT MOST", 11f, dim, spacing = 0.3f), wrap())
         categoryText = label("", 18f, fg, bold = true)
         root.addView(categoryText, wrap(top = 4))
+        val toggles = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
         drunkText = label("", 10f, dim, spacing = 0.2f).apply {
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener { toggleDrunk() }
         }
-        root.addView(drunkText, wrap(top = 2))
+        soundText = label("", 10f, dim, spacing = 0.2f).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener { toggleSound() }
+        }
+        toggles.addView(drunkText, wrap())
+        toggles.addView(label("|", 10f, faint), wrap())
+        toggles.addView(soundText, wrap())
+        root.addView(toggles, wrap(top = 2))
 
         compass = CompassView(this).apply {
             setOnClickListener {
                 shake()
+                sfx.play(Sfx.Sound.SPIN)
                 quip(Quips.shaken())
             }
         }
@@ -429,6 +452,7 @@ class MainActivity : Activity(), SensorEventListener {
                 arrivedAt = t
                 revealedTarget = t
                 compass.celebrate()
+                sfx.play(Sfx.Sound.FANFARE)
                 buzz(longArrayOf(0, 90, 70, 90, 70, 450))
                 quip(Quips.arrived(desire))
                 renderTarget()
@@ -442,6 +466,7 @@ class MainActivity : Activity(), SensorEventListener {
             compass.locked = true
             if (lockArmed) {
                 lockArmed = false
+                sfx.play(Sfx.Sound.LOCK, 0.8f)
                 buzz(longArrayOf(0, 35, 70, 35))
             }
         } else {
@@ -503,6 +528,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun refreshDrunk() {
         val level = if (drunkMode) drunkLevel(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) else 0f
         compass.wobble = level
+        sfx.drunk = level
         drunkText.text = if (drunkMode) "DRUNK MODE · ${drunkName(level)}" else "DRUNK MODE · OFF"
     }
 
@@ -510,7 +536,40 @@ class MainActivity : Activity(), SensorEventListener {
         drunkMode = !drunkMode
         prefs.edit().putBoolean("drunk", drunkMode).apply()
         refreshDrunk()
+        sfx.play(if (drunkMode) Sfx.Sound.GLUG else Sfx.Sound.TICK)
         quip(if (drunkMode) Quips.drunkOn() else Quips.drunkOff())
+    }
+
+    // ---------------------------------------------------------------- sound
+
+    private fun refreshSound() {
+        soundText.text = if (sfx.enabled) "SOUND · ON" else "SOUND · OFF"
+    }
+
+    private fun toggleSound() {
+        sfx.enabled = !sfx.enabled
+        prefs.edit().putBoolean("sound", sfx.enabled).apply()
+        refreshSound()
+        sfx.play(Sfx.Sound.CHIME, 0.7f)
+        quip(if (sfx.enabled) Quips.soundOn() else Quips.soundOff())
+    }
+
+    /** Metal detector: beeps faster the closer you get, inside the last 100 m. */
+    private val detectorTick = object : Runnable {
+        override fun run() {
+            var wait = 1000L
+            val t = target()
+            val me = here
+            if (sfx.enabled && liveFix && t != null && me != null) {
+                val meters = me.distanceTo(t.location())
+                if (meters > ARRIVE_M && meters < DETECTOR_M) {
+                    val closeness = (meters - ARRIVE_M) / (DETECTOR_M - ARRIVE_M) // 0 = there, 1 = far
+                    sfx.play(Sfx.Sound.BEEP, 0.35f + 0.4f * (1f - closeness))
+                    wait = (220 + 1400 * closeness).toLong()
+                }
+            }
+            main.postDelayed(this, wait)
+        }
     }
 
     // ---------------------------------------------------------------- actions
@@ -519,11 +578,13 @@ class MainActivity : Activity(), SensorEventListener {
         val t = target()
         if (t == null) {
             compass.shake()
+            sfx.play(Sfx.Sound.SPIN, 0.6f)
             quip(Quips.patience())
             return
         }
         if (revealedTarget != t) {
             revealedTarget = t
+            sfx.play(Sfx.Sound.REVEAL)
             renderTarget()
             quip(Quips.revealed())
             return
@@ -547,6 +608,13 @@ class MainActivity : Activity(), SensorEventListener {
         pick = 0
         revealedTarget = null
         refreshCategory()
+        sfx.play(
+            when (desire) {
+                Desire.BEER -> Sfx.Sound.BEER
+                Desire.CIGGIES -> Sfx.Sound.CIGGIES
+                Desire.BOTH -> Sfx.Sound.BOTH
+            }
+        )
         quip(Quips.searching())
         renderTarget()
         maybeFetch(force = true)
@@ -555,9 +623,11 @@ class MainActivity : Activity(), SensorEventListener {
     private fun nextSpot() {
         if (places.size < 2) {
             compass.shake()
+            sfx.play(Sfx.Sound.SPIN, 0.6f)
             quip(if (places.isEmpty()) Quips.patience() else "This is the only one. Destiny.")
             return
         }
+        sfx.play(Sfx.Sound.TICK)
         pick = (pick + 1) % min(places.size, 10)
         quip(Quips.next(pick + 1))
         renderTarget()
@@ -797,7 +867,11 @@ class MainActivity : Activity(), SensorEventListener {
                 val kept = if (pick != 0 && oldTarget != null) places.indexOf(oldTarget) else -1
                 pick = if (kept >= 0) kept else 0
                 saveCache(wanted, places)
-                if (wasEmpty || oldTarget != target()) quip(Quips.found(wanted))
+                if (wasEmpty || oldTarget != target()) {
+                    quip(Quips.found(wanted))
+                    sfx.play(Sfx.Sound.CHIME, 0.7f)
+                }
+                lastResultWasNothing = false
             }
             is FindResult.NothingNearby -> {
                 fetchedAt = loc
@@ -807,6 +881,8 @@ class MainActivity : Activity(), SensorEventListener {
                 pick = 0
                 saveCache(wanted, places)
                 quip(Quips.nothing())
+                if (!lastResultWasNothing) sfx.play(Sfx.Sound.TROMBONE)
+                lastResultWasNothing = true
             }
             is FindResult.Failed -> {
                 // only happens outside the bundled map (not Japan/Mongolia)

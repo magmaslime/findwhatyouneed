@@ -50,6 +50,10 @@ object Quips {
 
     fun locating() = "Getting a fix on your position…"
 
+    fun soundOn() = "Sound on. Turn up the media volume, captain."
+
+    fun soundOff() = "Sound off. Stealth mode for sneaking out."
+
     fun fromSavedSpot() = "Starting from where you were last. GPS is catching up…"
 
     fun arrived(d: Desire) = when (d) {
