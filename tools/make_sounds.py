@@ -258,7 +258,42 @@ def detector_beep():
     return tone * env(len(t), 0.004, 0.02)
 
 
+def ratchet_click():
+    """Spin the bottle: one click each time the needle passes a mark."""
+    snap = highpass(noise(0.004), 2200) * decay(0.004, 0.0012)
+    ring = 0.7 * np.sin(2 * np.pi * 2600 * secs(0.012)) * decay(0.012, 0.003)
+    return mix(0.014, (0.0, snap, 1.0), (0.0, ring, 1.0))
+
+
+def charge_bugle():
+    """Last call: the old cavalry 'charge!' bugle call."""
+    notes = [(392.0, 0.13), (523.25, 0.13), (659.25, 0.13), (783.99, 0.32), (659.25, 0.13), (783.99, 0.75)]
+    parts = []
+    start = 0.0
+    for f, d in notes:
+        t = secs(d)
+        vib = 1 + (0.008 * np.sin(2 * np.pi * 6 * t) if d > 0.5 else 0)
+        sig = lowpass(osc(np.full(len(t), f) * vib, BRASS), 3500)
+        parts.append((start, sig * env(len(t), 0.01, 0.05 if d < 0.5 else 0.12), 0.6))
+        start += d + 0.015
+    return mix(start + 0.05, *parts)
+
+
+def ship_horn():
+    """Home: a low ship's horn."""
+    d = 1.4
+    t = secs(d)
+    wobble = 1 + 0.003 * np.sin(2 * np.pi * 3 * t)
+    low = osc(np.full(len(t), 98.0) * wobble, BRASS)
+    third = osc(np.full(len(t), 123.5) * wobble, BRASS)
+    horn = lowpass(low + 0.7 * third, 900, order=4)
+    return horn * env(len(t), 0.12, 0.35)
+
+
 SOUNDS = {
+    "sfx_click": ratchet_click,
+    "sfx_lastcall": charge_bugle,
+    "sfx_horn": ship_horn,
     "sfx_lock": lock_ping,
     "sfx_fanfare": fanfare,
     "sfx_spin": ratchet_spin,

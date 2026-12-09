@@ -51,6 +51,33 @@ class CompassView(context: Context) : View(context) {
             kick()
         }
 
+    /**
+     * Spin-the-bottle mode: the dial holds still (north up) and the needle only moves
+     * when spun, then coasts to a stop on someone.
+     */
+    var bottleMode = false
+        set(value) {
+            if (field != value) {
+                field = value
+                bottleSpinning = false
+                needleVel = 0f
+                celebrateLeft = 0f
+                kick()
+            }
+        }
+
+    /** Called each time the spinning needle passes a 30° notch (for click sounds). */
+    var onBottleNotch: (() -> Unit)? = null
+
+    /** Called once when the spun needle comes to rest. */
+    var onBottleStop: (() -> Unit)? = null
+
+    val isBottleSpinning: Boolean
+        get() = bottleSpinning
+
+    private var bottleSpinning = false
+    private var bottleFriction = 0.35f
+
     private var dial = 0f
     private var dialVel = 0f
     private var needle = 0f
@@ -89,6 +116,15 @@ class CompassView(context: Context) : View(context) {
 
     fun shake() {
         needleVel += if (Random.nextBoolean()) 900f else -900f
+        kick()
+    }
+
+    /** Spin the bottle: a hard random spin that slows down and stops. */
+    fun spinBottle() {
+        val speed = 1100f + Random.nextFloat() * 900f
+        needleVel = if (Random.nextBoolean()) speed else -speed
+        bottleFriction = 0.28f + Random.nextFloat() * 0.14f
+        bottleSpinning = true
         kick()
     }
 
@@ -221,13 +257,28 @@ class CompassView(context: Context) : View(context) {
         val dt = if (lastFrameNs == 0L) 1f / 60f else ((now - lastFrameNs) / 1e9f).coerceIn(0f, 0.05f)
         lastFrameNs = now
 
-        val dialErr = angleDiff(-heading, dial)
+        val dialErr = angleDiff(if (bottleMode) 0f else -heading, dial)
         dialVel += (dialErr * 70f - dialVel * 15f) * dt
         dial = norm(dial + dialVel * dt)
 
         val b = bearing
         val needleSettled: Boolean
-        if (celebrateLeft > 0f) {
+        if (bottleMode) {
+            if (bottleSpinning) {
+                val before = needle
+                val speed = abs(needleVel)
+                val slowed = (speed - (260f + bottleFriction * speed) * dt).coerceAtLeast(0f)
+                needleVel = if (needleVel >= 0f) slowed else -slowed
+                needle = norm(needle + needleVel * dt)
+                if (((before / 30f).toInt()) != ((needle / 30f).toInt())) onBottleNotch?.invoke()
+                if (slowed < 6f) {
+                    needleVel = 0f
+                    bottleSpinning = false
+                    onBottleStop?.invoke()
+                }
+            }
+            needleSettled = !bottleSpinning
+        } else if (celebrateLeft > 0f) {
             celebrateLeft -= dt
             needleVel += (1100f - needleVel) * 4f * dt
             needle = norm(needle + needleVel * dt)

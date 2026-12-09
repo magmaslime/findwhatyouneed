@@ -16,6 +16,18 @@ A joke compass app. Like a certain pirate's compass, it doesn't point north: it 
 - **Open now only:** shops the map lists as closed right now are skipped (unknown hours are kept).
 - **Instant start:** the last spots found are remembered, so the needle points right away.
 - **Drunk mode:** the needle sways more as the night goes on. Tap the label to switch it off.
+- **Last call:** if the map knows the closing time, it warns "closes in 18 min" and plays a charge bugle 30 minutes before.
+- **Shake it:** physically shaking the phone sends the needle berserk.
+
+## Modes (tabs at the top)
+
+- **🧭 Treasure:** the beer and cigarettes compass.
+- **🏠 Home:** points to your ship. Set it with *Set home* → use where you are, or type an address, a place name, coordinates or a Google Maps link. Change or forget it any time (*Change home*, or hold the home bar). *Navigate* opens walking directions.
+- **🍾 Bottle:** spin the bottle. Put the phone flat on the table and tap *Spin* or shake it. Whoever the red end points at buys the next round.
+
+## Sound
+
+Synthesized sound effects (`tools/make_sounds.py`, no recorded audio) and a pirate voice from the phone's own text-to-speech. Tap the big distance to hear where to go. The sound label cycles **SFX + VOICE → SFX ONLY → MUTED**. Sounds use the media volume.
 
 ## Building
 

@@ -21,27 +21,55 @@ object OpeningHours {
         val s = spec?.trim().orEmpty()
         if (s.isEmpty()) return State.UNKNOWN
         if (s == "24/7") return State.OPEN
-        return try {
-            evaluate(s, now)
-        } catch (e: Exception) {
-            State.UNKNOWN
-        }
+        val rules = parse(s) ?: return State.UNKNOWN
+        return if (closingMinute(rules, now) != null) State.OPEN else State.CLOSED
     }
 
-    private fun evaluate(spec: String, now: Calendar): State {
-        val rules = spec.split(";", "||").map { it.trim() }.filter { it.isNotEmpty() }.map { parseRule(it) }
-        if (rules.none { rule -> rule.days.any { it } }) return State.UNKNOWN
+    /**
+     * Minutes until the shop closes, when it is open now and the closing time is known.
+     * Null for 24/7, unknown hours, or closed.
+     */
+    fun minutesUntilClose(spec: String?, now: Calendar = Calendar.getInstance()): Int? {
+        val s = spec?.trim().orEmpty()
+        if (s.isEmpty() || s == "24/7") return null
+        val rules = parse(s) ?: return null
+        val end = closingMinute(rules, now) ?: return null
+        return end - minuteOfDay(now)
+    }
+
+    private fun minuteOfDay(now: Calendar) = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+
+    /**
+     * If open now, the minute (counted from today's midnight, may run past 1440) when it
+     * closes; null when closed now.
+     */
+    private fun closingMinute(rules: List<Rule>, now: Calendar): Int? {
         val today = (now.get(Calendar.DAY_OF_WEEK) + 5) % 7 // Monday = 0
         val yesterday = (today + 6) % 7
-        val minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        val tomorrow = (today + 1) % 7
+        val minute = minuteOfDay(now)
         for (span in spansFor(rules, today)) {
-            if (minute >= span[0] && minute < span[1]) return State.OPEN
+            if (minute >= span[0] && minute < span[1]) {
+                // "…-24:00" followed by "00:00-…" tomorrow is one long opening
+                if (span[1] == 1440) {
+                    val next = spansFor(rules, tomorrow).firstOrNull { it[0] == 0 }
+                    if (next != null) return 1440 + next[1]
+                }
+                return span[1]
+            }
         }
         // yesterday's late-night opening running past midnight, e.g. 18:00-02:00
         for (span in spansFor(rules, yesterday)) {
-            if (span[1] > 1440 && minute + 1440 < span[1]) return State.OPEN
+            if (span[1] > 1440 && minute + 1440 < span[1]) return span[1] - 1440
         }
-        return State.CLOSED
+        return null
+    }
+
+    private fun parse(spec: String): List<Rule>? = try {
+        val rules = spec.split(";", "||").map { it.trim() }.filter { it.isNotEmpty() }.map { parseRule(it) }
+        if (rules.none { rule -> rule.days.any { it } }) null else rules
+    } catch (e: Exception) {
+        null
     }
 
     /** Later rules override earlier ones for the days they name. */

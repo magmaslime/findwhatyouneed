@@ -3,6 +3,7 @@ package com.magmaslime.findwhatyouneed
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -14,6 +15,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -22,15 +24,18 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
@@ -46,6 +51,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 class MainActivity : Activity(), SensorEventListener {
 
@@ -53,6 +59,12 @@ class MainActivity : Activity(), SensorEventListener {
         private const val UNIT_STEPS = 0
         private const val UNIT_M = 1
         private const val UNIT_FT = 2
+        private const val SOUND_ALL = 0
+        private const val SOUND_SFX = 1
+        private const val SOUND_OFF = 2
+        private const val BOTTLE_IDLE = 0
+        private const val BOTTLE_SPINNING = 1
+        private const val BOTTLE_DONE = 2
         private const val STEP_M = 0.75f          // average step length
         private const val ARRIVE_M = 30f          // "treasure found" radius
         private const val LOCK_DEG = 10f          // needle counts as lined up within this
@@ -62,6 +74,14 @@ class MainActivity : Activity(), SensorEventListener {
         private const val RESEARCH_AFTER_M = 150f     // look again after walking this far
         private const val SAVED_SPOT_MAX_AGE_MS = 7 * 24 * 3600_000L
         private const val DETECTOR_M = 100f           // metal-detector beeps start here
+        private const val LAST_CALL_MIN = 30          // warn when the shop closes within this
+        private const val SHAKE_PEAK = 13f            // m/s² of real (non-gravity) acceleration
+    }
+
+    private enum class Mode(val tab: String) {
+        TREASURE("🧭 TREASURE"),
+        HOME("🏠 HOME"),
+        BOTTLE("🍾 BOTTLE")
     }
 
     // colors
@@ -74,15 +94,22 @@ class MainActivity : Activity(), SensorEventListener {
     private val hiddenBlocks = "█".repeat(14)
 
     // views
+    private lateinit var tabs: List<TextView>
+    private lateinit var titleText: TextView
     private lateinit var compass: CompassView
     private lateinit var categoryText: TextView
     private lateinit var drunkText: TextView
+    private lateinit var soundText: TextView
     private lateinit var distanceText: TextView
     private lateinit var revealBox: TextView
     private lateinit var revealHint: TextView
+    private lateinit var statsRow: View
     private lateinit var headingValue: TextView
     private lateinit var bearingValue: TextView
     private lateinit var unitValue: TextView
+    private lateinit var buttonsRow: View
+    private lateinit var leftButton: TextView
+    private lateinit var rightButton: TextView
     private lateinit var quipText: TextView
     private lateinit var footerText: TextView
 
@@ -90,14 +117,19 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var prefs: SharedPreferences
     private lateinit var sensors: SensorManager
     private lateinit var locations: LocationManager
+    private lateinit var sfx: Sfx
+    private lateinit var voice: PirateVoice
     private var vibrator: Vibrator? = null
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
     // state
+    private var mode = Mode.TREASURE
     private var desire = Desire.BOTH
     private var unit = UNIT_STEPS
+    private var soundMode = SOUND_ALL
     private var drunkMode = true
+    private var home: Place? = null
     private var here: Location? = null
     private var declination = 0f
     private var headingX = 1f
@@ -109,6 +141,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var revealedTarget: Place? = null
     private var arrivedAt: Place? = null
     private var lockArmed = true
+    private var lastCallWarned: Place? = null
     private var fetching = false
     private var refetchWanted = false
     private var fetchedAt: Location? = null
@@ -117,11 +150,21 @@ class MainActivity : Activity(), SensorEventListener {
     private var askedPermission = false
     private var lastNumbersNs = 0L
     private var lastSaved: Location? = null
-    private lateinit var sfx: Sfx
-    private lateinit var soundText: TextView
     private var lastResultWasNothing = false
+    private var lastFoundSpeechMs = 0L
+    private var voiceWarned = false
+    private var bottleState = BOTTLE_IDLE
+    private var lastNotchMs = 0L
+
     /** False while we only have a remembered/old position: no buzzing or "found it" on a guess. */
     private var liveFix = false
+
+    // shake detection
+    private var hasLinearAccel = false
+    private var shakePeaks = 0
+    private var firstPeakMs = 0L
+    private var lastPeakMs = 0L
+    private var lastShakeMs = 0L
 
     private val rot = FloatArray(9)
     private val remapped = FloatArray(9)
@@ -145,12 +188,32 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    /** Once a minute: update drunk mode for the time of night and refresh stale results. */
+    /** Once a minute: drunk level, closing times, and refresh stale results. */
     private val minuteTick = object : Runnable {
         override fun run() {
             refreshDrunk()
+            dropClosedShops()
+            renderTarget()
             maybeFetch()
             main.postDelayed(this, 60_000L)
+        }
+    }
+
+    /** Metal detector: beeps faster the closer you get, inside the last 100 m. */
+    private val detectorTick = object : Runnable {
+        override fun run() {
+            var wait = 1000L
+            val t = target()
+            val me = here
+            if (sfx.enabled && liveFix && t != null && me != null) {
+                val meters = me.distanceTo(t.location())
+                if (meters > ARRIVE_M && meters < DETECTOR_M) {
+                    val closeness = (meters - ARRIVE_M) / (DETECTOR_M - ARRIVE_M) // 0 = there, 1 = far
+                    sfx.play(Sfx.Sound.BEEP, 0.35f + 0.4f * (1f - closeness))
+                    wait = (220 + 1400 * closeness).toLong()
+                }
+            }
+            main.postDelayed(this, wait)
         }
     }
 
@@ -160,27 +223,38 @@ class MainActivity : Activity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getPreferences(MODE_PRIVATE)
+        mode = Mode.values().getOrNull(prefs.getInt("mode", 0)) ?: Mode.TREASURE
         desire = Desire.values().getOrNull(prefs.getInt("desire", 0)) ?: Desire.BOTH
         unit = prefs.getInt("unit", UNIT_STEPS).coerceIn(UNIT_STEPS, UNIT_FT)
         drunkMode = prefs.getBoolean("drunk", true)
+        soundMode = prefs.getInt("sound_mode", if (prefs.getBoolean("sound", true)) SOUND_ALL else SOUND_OFF)
+            .coerceIn(SOUND_ALL, SOUND_OFF)
+        home = loadHome()
         sensors = getSystemService(SENSOR_SERVICE) as SensorManager
         locations = getSystemService(LOCATION_SERVICE) as LocationManager
         vibrator = findVibrator()
         sfx = Sfx(this)
-        sfx.enabled = prefs.getBoolean("sound", true)
+        voice = PirateVoice(this) { main.post { onVoiceUnavailable() } }
         setContentView(buildUi())
-        refreshSound()
+        applySoundMode()
         // load the bundled shop map first; searches queue up behind it on the same thread
         io.execute {
             OfflineShops.load(applicationContext)
             main.post { if (!isDestroyed) refreshFooter() }
         }
-        refreshCategory()
+        compass.bottleMode = mode == Mode.BOTTLE
+        refreshModeUi()
         refreshDrunk()
         refreshFooter()
         places = loadCache(desire)
-        quip(Quips.locating())
-        if (restoreSavedSpot()) quip(Quips.fromSavedSpot())
+        quip(
+            when (mode) {
+                Mode.TREASURE -> Quips.locating()
+                Mode.HOME -> Quips.homeMode(home != null)
+                Mode.BOTTLE -> Quips.bottleIntro()
+            }
+        )
+        if (restoreSavedSpot() && mode == Mode.TREASURE) quip(Quips.fromSavedSpot())
         renderTarget()
     }
 
@@ -199,6 +273,7 @@ class MainActivity : Activity(), SensorEventListener {
         sensors.unregisterListener(this)
         main.removeCallbacks(minuteTick)
         main.removeCallbacks(detectorTick)
+        voice.stop()
         try {
             locations.removeUpdates(locationListener)
         } catch (e: Exception) {
@@ -210,6 +285,7 @@ class MainActivity : Activity(), SensorEventListener {
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
         sfx.release()
+        voice.release()
     }
 
     // ---------------------------------------------------------------- UI
@@ -219,12 +295,35 @@ class MainActivity : Activity(), SensorEventListener {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(bg)
-            setPadding(dp(20), dp(20), dp(20), dp(12))
+            setPadding(dp(16), dp(14), dp(16), dp(10))
         }
 
-        root.addView(label("WHAT YOU WANT MOST", 11f, dim, spacing = 0.3f), wrap())
-        categoryText = label("", 18f, fg, bold = true)
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        tabs = Mode.values().map { m ->
+            label(m.tab, 11f, dim, bold = true, spacing = 0.1f).apply {
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setOnClickListener { if (mode != m) setMode(m) }
+            }
+        }
+        for (t in tabs) tabRow.addView(t, wrap())
+        root.addView(tabRow, wrap())
+
+        titleText = label("", 11f, dim, spacing = 0.3f)
+        root.addView(titleText, wrap(top = 10))
+        categoryText = label("", 18f, fg, bold = true).apply {
+            setOnClickListener {
+                when (mode) {
+                    Mode.TREASURE -> changeCategory()
+                    Mode.HOME -> showSetHomeDialog()
+                    Mode.BOTTLE -> spinBottle()
+                }
+            }
+        }
         root.addView(categoryText, wrap(top = 4))
+
         val toggles = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -235,7 +334,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         soundText = label("", 10f, dim, spacing = 0.2f).apply {
             setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { toggleSound() }
+            setOnClickListener { cycleSound() }
         }
         toggles.addView(drunkText, wrap())
         toggles.addView(label("|", 10f, faint), wrap())
@@ -243,17 +342,22 @@ class MainActivity : Activity(), SensorEventListener {
         root.addView(toggles, wrap(top = 2))
 
         compass = CompassView(this).apply {
-            setOnClickListener {
-                shake()
-                sfx.play(Sfx.Sound.SPIN)
-                quip(Quips.shaken())
+            setOnClickListener { onShake(fromTap = true) }
+            onBottleNotch = {
+                val now = SystemClock.uptimeMillis()
+                if (now - lastNotchMs > 35) {
+                    lastNotchMs = now
+                    sfx.play(Sfx.Sound.CLICK, 0.55f)
+                }
             }
+            onBottleStop = { main.post { onBottleStopped() } }
         }
         root.addView(compass, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         distanceText = label("···", 54f, fg).apply {
             typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
             maxLines = 1
+            setOnClickListener { if (mode == Mode.BOTTLE) spinBottle() else speakStatus() }
         }
         root.addView(distanceText, wrap())
 
@@ -263,9 +367,17 @@ class MainActivity : Activity(), SensorEventListener {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setOnClickListener { onRevealTapped() }
+            setOnLongClickListener {
+                if (mode == Mode.HOME) {
+                    showSetHomeDialog()
+                    true
+                } else {
+                    false
+                }
+            }
         }
         root.addView(revealBox, full(top = 6))
-        revealHint = label("TAP TO REVEAL", 10f, dim, spacing = 0.25f)
+        revealHint = label("TAP TO REVEAL", 10f, dim, spacing = 0.2f)
         root.addView(revealHint, wrap(top = 6))
 
         val stats = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -273,22 +385,36 @@ class MainActivity : Activity(), SensorEventListener {
         bearingValue = stat(stats, "BEARING")
         unitValue = stat(stats, "UNIT")
         (unitValue.parent as View).setOnClickListener { cycleUnits() }
-        root.addView(stats, full(top = 14))
+        statsRow = stats
+        root.addView(stats, full(top = 12))
 
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val change = label("‹  CHANGE CATEGORY", 11f, dim, spacing = 0.2f).apply {
+        leftButton = label("", 11f, dim, spacing = 0.2f).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(12), dp(4), dp(12))
-            setOnClickListener { changeCategory() }
+            setOnClickListener {
+                when (mode) {
+                    Mode.TREASURE -> changeCategory()
+                    Mode.HOME -> showSetHomeDialog()
+                    Mode.BOTTLE -> {}
+                }
+            }
         }
-        val next = label("NEXT SPOT  ›", 11f, dim, spacing = 0.2f).apply {
+        rightButton = label("", 11f, dim, spacing = 0.2f).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(12), dp(4), dp(12))
-            setOnClickListener { nextSpot() }
+            setOnClickListener {
+                when (mode) {
+                    Mode.TREASURE -> nextSpot()
+                    Mode.HOME -> home?.let { navigate(it) } ?: showSetHomeDialog()
+                    Mode.BOTTLE -> {}
+                }
+            }
         }
-        buttons.addView(change, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        buttons.addView(next, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(buttons, full(top = 4))
+        buttons.addView(leftButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        buttons.addView(rightButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        buttonsRow = buttons
+        root.addView(buttons, full(top = 2))
 
         quipText = label("", 13f, dim).apply {
             setTypeface(typeface, Typeface.ITALIC)
@@ -297,7 +423,7 @@ class MainActivity : Activity(), SensorEventListener {
         root.addView(quipText, full(top = 2))
 
         footerText = label("", 9f, faint)
-        root.addView(footerText, wrap(top = 8))
+        root.addView(footerText, wrap(top = 6))
         return root
     }
 
@@ -361,45 +487,147 @@ class MainActivity : Activity(), SensorEventListener {
         quipText.text = text
     }
 
-    private fun refreshCategory() {
-        categoryText.text = "${desire.emoji}  ${desire.label.uppercase(Locale.US)}"
+    // ---------------------------------------------------------------- modes
+
+    private fun setMode(m: Mode) {
+        mode = m
+        prefs.edit().putInt("mode", m.ordinal).apply()
+        compass.bottleMode = m == Mode.BOTTLE
+        arrivedAt = null
+        lockArmed = true
+        bottleState = BOTTLE_IDLE
+        voice.stop()
+        refreshModeUi()
+        renderTarget()
+        when (m) {
+            Mode.TREASURE -> {
+                sfx.play(Sfx.Sound.TICK)
+                quip(if (target() != null) Quips.found(desire) else Quips.searching())
+                maybeFetch()
+            }
+            Mode.HOME -> {
+                sfx.play(Sfx.Sound.HORN)
+                quip(Quips.homeMode(home != null))
+                main.postDelayed({ if (mode == Mode.HOME) speakStatusQuietly() }, 1300L)
+            }
+            Mode.BOTTLE -> {
+                sfx.play(Sfx.Sound.GLUG)
+                quip(Quips.bottleIntro())
+            }
+        }
     }
 
-    private fun target(): Place? = places.getOrNull(pick)
+    private fun refreshModeUi() {
+        tabs.forEachIndexed { i, tv ->
+            val active = i == mode.ordinal
+            tv.setTextColor(if (active) fg else dim)
+            tv.background = if (active) rounded(card) else null
+        }
+        when (mode) {
+            Mode.TREASURE -> {
+                titleText.text = "WHAT YOU WANT MOST"
+                categoryText.text = "${desire.emoji}  ${desire.label.uppercase(Locale.US)}"
+                statsRow.visibility = View.VISIBLE
+                buttonsRow.visibility = View.VISIBLE
+                leftButton.text = "‹  CHANGE CATEGORY"
+                rightButton.text = "NEXT SPOT  ›"
+            }
+            Mode.HOME -> {
+                titleText.text = "WHERE YOUR SHIP IS"
+                categoryText.text = if (home == null) "🏠  NO HOME SET" else "🏠  HOME"
+                statsRow.visibility = View.VISIBLE
+                buttonsRow.visibility = View.VISIBLE
+                leftButton.text = if (home == null) "‹  SET HOME" else "‹  CHANGE HOME"
+                rightButton.text = "NAVIGATE  ›"
+            }
+            Mode.BOTTLE -> {
+                titleText.text = "SPIN THE BOTTLE"
+                categoryText.text = "🍾  WHO BUYS NEXT?"
+                statsRow.visibility = View.GONE
+                buttonsRow.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun target(): Place? = when (mode) {
+        Mode.TREASURE -> places.getOrNull(pick)
+        Mode.HOME -> home
+        Mode.BOTTLE -> null
+    }
+
+    // ---------------------------------------------------------------- rendering
 
     private fun renderTarget() {
+        if (mode == Mode.BOTTLE) {
+            renderBottle()
+            return
+        }
         val t = target()
         val me = here
+        revealHint.setTextColor(dim)
         if (t == null || me == null) {
             compass.bearing = null
             compass.locked = false
-            val searchedAndEmpty = fetchedAt != null && fetchedFor == desire && places.isEmpty() && !fetching
-            setDistance(if (searchedAndEmpty) "∞" else "···", fg)
-            revealBox.text = hiddenBlocks
-            revealBox.setTextColor(faint)
-            revealHint.text = "TAP TO REVEAL"
             bearingValue.text = "—"
-        } else {
-            compass.bearing = norm(me.bearingTo(t.location()))
-            if (revealedTarget == t) {
-                revealBox.text = t.name
+            if (mode == Mode.HOME) {
+                val h = home
+                setDistance(if (h == null) "NO SHIP" else "···", fg)
+                revealBox.text = h?.name ?: "SET YOUR HOME"
                 revealBox.setTextColor(fg)
-                val parts = listOf(t.kind.uppercase(Locale.US), t.hoursLabel(), "TAP TO NAVIGATE")
-                revealHint.text = parts.filter { it.isNotEmpty() }.joinToString("  ·  ")
+                revealHint.text = if (h == null) "TAP TO SET WHERE YOUR SHIP IS" else "WAITING FOR GPS…"
             } else {
+                val searchedAndEmpty = fetchedAt != null && fetchedFor == desire && places.isEmpty() && !fetching
+                setDistance(if (searchedAndEmpty) "∞" else "···", fg)
                 revealBox.text = hiddenBlocks
                 revealBox.setTextColor(faint)
                 revealHint.text = "TAP TO REVEAL"
             }
+        } else {
+            compass.bearing = norm(me.bearingTo(t.location()))
+            if (mode == Mode.HOME) {
+                revealBox.text = t.name
+                revealBox.setTextColor(fg)
+                revealHint.text = "TAP TO NAVIGATE HOME  ·  HOLD TO CHANGE"
+            } else {
+                val closing = closingNote(t)
+                val parts = if (revealedTarget == t) {
+                    revealBox.text = t.name
+                    revealBox.setTextColor(fg)
+                    listOf(closing, t.kind.uppercase(Locale.US), t.hoursLabel(), "TAP TO NAVIGATE")
+                } else {
+                    revealBox.text = hiddenBlocks
+                    revealBox.setTextColor(faint)
+                    listOf(closing, "TAP TO REVEAL")
+                }
+                revealHint.text = parts.filter { it.isNotEmpty() }.joinToString("  ·  ")
+                val mins = OpeningHours.minutesUntilClose(t.hours)
+                if (mins != null && mins <= LAST_CALL_MIN) revealHint.setTextColor(red)
+            }
         }
         updateNumbers(throttled = false)
         checkLockAndArrival()
+        checkLastCall()
+    }
+
+    private fun renderBottle() {
+        compass.bearing = null
+        compass.locked = false
+        when (bottleState) {
+            BOTTLE_SPINNING -> setDistance("SPINNING…", fg)
+            BOTTLE_DONE -> setDistance("PAY UP!", red)
+            else -> setDistance("WHO PAYS?", fg)
+        }
+        revealBox.text = if (bottleState == BOTTLE_SPINNING) "…" else "SPIN"
+        revealBox.setTextColor(fg)
+        revealHint.setTextColor(dim)
+        revealHint.text = "PHONE FLAT ON THE TABLE  ·  TAP OR SHAKE TO SPIN"
     }
 
     private fun updateNumbers(throttled: Boolean) {
         val now = System.nanoTime()
         if (throttled && now - lastNumbersNs < 200_000_000L) return
         lastNumbersNs = now
+        if (mode == Mode.BOTTLE) return
         headingValue.text = "${trueHeading.roundToInt() % 360}°"
         unitValue.text = when (unit) {
             UNIT_M -> "M"
@@ -411,7 +639,8 @@ class MainActivity : Activity(), SensorEventListener {
         val b = norm(me.bearingTo(t.location()))
         bearingValue.text = "${b.roundToInt() % 360}°"
         val meters = me.distanceTo(t.location())
-        if (meters <= ARRIVE_M) setDistance("FOUND IT", red) else setDistance(formatDistance(meters), fg)
+        val arrivedText = if (mode == Mode.HOME) "HOME!" else "FOUND IT"
+        if (meters <= ARRIVE_M) setDistance(arrivedText, red) else setDistance(formatDistance(meters), fg)
     }
 
     private fun setDistance(text: String, color: Int) {
@@ -436,7 +665,43 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    // ---------------------------------------------------------------- lock-on buzz + treasure found
+    /** The distance the way the pirate says it. */
+    private fun spokenDistance(meters: Float): String = when (unit) {
+        UNIT_FT -> {
+            val feet = meters * 3.28084f
+            if (feet < 1000f) "${roundSpoken(feet)} feet" else String.format(Locale.US, "%.1f miles", meters / 1609.344f)
+        }
+        UNIT_M -> {
+            if (meters < 1000f) "${roundSpoken(meters)} metres" else String.format(Locale.US, "%.1f kilometres", meters / 1000f)
+        }
+        else -> {
+            val steps = roundSpoken(meters / STEP_M)
+            if (steps == 1) "1 step" else "$steps steps"
+        }
+    }
+
+    private fun roundSpoken(v: Float): Int {
+        val n = v.roundToInt()
+        return if (n >= 100) (n + 5) / 10 * 10 else n
+    }
+
+    /** "dead ahead", "to yer right", … relative to where the phone points. */
+    private fun relativeDirection(t: Place): String {
+        val me = here ?: return ""
+        if (!headingReady) return ""
+        val rel = angleDiff(norm(me.bearingTo(t.location())), trueHeading)
+        val side = if (rel > 0) "right" else "left"
+        val a = abs(rel)
+        return when {
+            a < 25f -> "dead ahead"
+            a < 70f -> "ahead to yer $side"
+            a < 115f -> "to yer $side"
+            a < 155f -> "behind ye to the $side"
+            else -> "right behind ye"
+        }
+    }
+
+    // ---------------------------------------------------------------- lock-on, arrival, last call
 
     private fun checkLockAndArrival() {
         val t = target()
@@ -450,11 +715,18 @@ class MainActivity : Activity(), SensorEventListener {
             compass.locked = false
             if (arrivedAt != t) {
                 arrivedAt = t
-                revealedTarget = t
                 compass.celebrate()
-                sfx.play(Sfx.Sound.FANFARE)
                 buzz(longArrayOf(0, 90, 70, 90, 70, 450))
-                quip(Quips.arrived(desire))
+                if (mode == Mode.HOME) {
+                    sfx.play(Sfx.Sound.HORN)
+                    quip(Quips.homeArrived())
+                    main.postDelayed({ voice.say(Quips.sayHomeArrived()) }, 1300L)
+                } else {
+                    revealedTarget = t
+                    sfx.play(Sfx.Sound.FANFARE)
+                    quip(Quips.arrived(desire))
+                    main.postDelayed({ voice.say(Quips.sayArrived()) }, 1300L)
+                }
                 renderTarget()
             }
             return
@@ -472,6 +744,38 @@ class MainActivity : Activity(), SensorEventListener {
         } else {
             compass.locked = false
             if (off > UNLOCK_DEG) lockArmed = true
+        }
+    }
+
+    private fun closingNote(t: Place): String {
+        val mins = OpeningHours.minutesUntilClose(t.hours) ?: return ""
+        return if (mins <= 60) "⚠ CLOSES IN $mins MIN" else ""
+    }
+
+    /** Last call: warn once per shop when it closes within 30 minutes. */
+    private fun checkLastCall() {
+        if (mode != Mode.TREASURE) return
+        val t = target() ?: return
+        if (lastCallWarned == t) return
+        val mins = OpeningHours.minutesUntilClose(t.hours) ?: return
+        if (mins > LAST_CALL_MIN) return
+        lastCallWarned = t
+        sfx.play(Sfx.Sound.LASTCALL)
+        buzz(longArrayOf(0, 120, 80, 120, 80, 120))
+        val name = if (revealedTarget == t) t.name else "Your ${t.kind.lowercase(Locale.US)}"
+        quip(Quips.lastCall(name, mins))
+        main.postDelayed({ voice.say(Quips.sayLastCall(mins)) }, 1700L)
+    }
+
+    /** Shops that closed since they were found are dropped, so the needle moves on. */
+    private fun dropClosedShops() {
+        if (places.none { it.openState() == OpeningHours.State.CLOSED }) return
+        val old = places.getOrNull(pick)
+        places = places.filter { it.openState() != OpeningHours.State.CLOSED }
+        val kept = if (old != null) places.indexOf(old) else -1
+        pick = if (kept >= 0) kept else 0
+        if (mode == Mode.TREASURE && old != null && kept < 0) {
+            quip(Quips.justClosed(if (revealedTarget == old) old.name else "That shop"))
         }
     }
 
@@ -529,7 +833,8 @@ class MainActivity : Activity(), SensorEventListener {
         val level = if (drunkMode) drunkLevel(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) else 0f
         compass.wobble = level
         sfx.drunk = level
-        drunkText.text = if (drunkMode) "DRUNK MODE · ${drunkName(level)}" else "DRUNK MODE · OFF"
+        voice.drunk = level
+        drunkText.text = if (drunkMode) "DRUNK · ${drunkName(level)}" else "DRUNK · OFF"
     }
 
     private fun toggleDrunk() {
@@ -540,41 +845,275 @@ class MainActivity : Activity(), SensorEventListener {
         quip(if (drunkMode) Quips.drunkOn() else Quips.drunkOff())
     }
 
-    // ---------------------------------------------------------------- sound
+    // ---------------------------------------------------------------- sound + voice
 
-    private fun refreshSound() {
-        soundText.text = if (sfx.enabled) "SOUND · ON" else "SOUND · OFF"
+    private fun applySoundMode() {
+        sfx.enabled = soundMode != SOUND_OFF
+        voice.enabled = soundMode == SOUND_ALL
+        soundText.text = when (soundMode) {
+            SOUND_ALL -> "SFX + VOICE"
+            SOUND_SFX -> "SFX ONLY"
+            else -> "MUTED"
+        }
     }
 
-    private fun toggleSound() {
-        sfx.enabled = !sfx.enabled
-        prefs.edit().putBoolean("sound", sfx.enabled).apply()
-        refreshSound()
-        sfx.play(Sfx.Sound.CHIME, 0.7f)
-        quip(if (sfx.enabled) Quips.soundOn() else Quips.soundOff())
+    private fun cycleSound() {
+        soundMode = (soundMode + 1) % 3
+        prefs.edit().putInt("sound_mode", soundMode).apply()
+        applySoundMode()
+        voice.stop()
+        when (soundMode) {
+            SOUND_ALL -> {
+                quip(Quips.soundAll())
+                voice.say("Arr! The pirate be back, matey.")
+            }
+            SOUND_SFX -> {
+                quip(Quips.soundSfx())
+                sfx.play(Sfx.Sound.CHIME, 0.7f)
+            }
+            else -> quip(Quips.soundMuted())
+        }
     }
 
-    /** Metal detector: beeps faster the closer you get, inside the last 100 m. */
-    private val detectorTick = object : Runnable {
-        override fun run() {
-            var wait = 1000L
-            val t = target()
-            val me = here
-            if (sfx.enabled && liveFix && t != null && me != null) {
+    private fun onVoiceUnavailable() {
+        if (voiceWarned || isDestroyed) return
+        voiceWarned = true
+        if (soundMode == SOUND_ALL) quip(Quips.noVoice())
+    }
+
+    /** Tap the big number: the pirate says where to go. */
+    private fun speakStatus() {
+        if (soundMode != SOUND_ALL) {
+            quip("Turn on SFX + VOICE to hear the pirate.")
+            return
+        }
+        val t = target()
+        val me = here
+        when {
+            mode == Mode.HOME && home == null -> voice.say(Quips.sayNoHome())
+            t == null || me == null -> voice.say(Quips.sayNoFix())
+            else -> {
                 val meters = me.distanceTo(t.location())
-                if (meters > ARRIVE_M && meters < DETECTOR_M) {
-                    val closeness = (meters - ARRIVE_M) / (DETECTOR_M - ARRIVE_M) // 0 = there, 1 = far
-                    sfx.play(Sfx.Sound.BEEP, 0.35f + 0.4f * (1f - closeness))
-                    wait = (220 + 1400 * closeness).toLong()
+                val dist = spokenDistance(meters)
+                val dir = relativeDirection(t)
+                voice.say(
+                    if (mode == Mode.HOME) Quips.sayHome(dist, dir)
+                    else Quips.sayTarget(t.kind.lowercase(Locale.US), dist, dir)
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- shake + spin the bottle
+
+    private fun feedShake(magnitude: Float) {
+        if (magnitude < SHAKE_PEAK) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastPeakMs < 90) return
+        if (now - firstPeakMs > 900) {
+            firstPeakMs = now
+            shakePeaks = 0
+        }
+        lastPeakMs = now
+        shakePeaks++
+        if (shakePeaks >= 3 && now - lastShakeMs > 1500) {
+            lastShakeMs = now
+            shakePeaks = 0
+            onShake(fromTap = false)
+        }
+    }
+
+    private fun onShake(fromTap: Boolean) {
+        if (mode == Mode.BOTTLE) {
+            spinBottle()
+            return
+        }
+        compass.shake()
+        sfx.play(Sfx.Sound.SPIN)
+        if (!fromTap) buzz(longArrayOf(0, 40, 40, 40))
+        quip(Quips.shaken())
+        voice.say(Quips.sayShaken())
+    }
+
+    private fun spinBottle() {
+        if (mode != Mode.BOTTLE || compass.isBottleSpinning) return
+        voice.stop()
+        compass.spinBottle()
+        bottleState = BOTTLE_SPINNING
+        buzz(longArrayOf(0, 30))
+        quip(Quips.bottleSpinning())
+        renderBottle()
+    }
+
+    private fun onBottleStopped() {
+        if (mode != Mode.BOTTLE || isDestroyed) return
+        bottleState = BOTTLE_DONE
+        sfx.play(Sfx.Sound.CHIME)
+        buzz(longArrayOf(0, 60, 60, 200))
+        quip(Quips.bottleStopped())
+        renderBottle()
+        main.postDelayed({ if (mode == Mode.BOTTLE) voice.say(Quips.sayBottle()) }, 600L)
+    }
+
+    // ---------------------------------------------------------------- home
+
+    private fun loadHome(): Place? {
+        if (!prefs.contains("home_lat")) return null
+        val lat = Double.fromBits(prefs.getLong("home_lat", 0L))
+        val lon = Double.fromBits(prefs.getLong("home_lon", 0L))
+        val label = prefs.getString("home_label", null)?.ifBlank { null } ?: "Home"
+        return Place(label, "Your ship", lat, lon)
+    }
+
+    private fun saveHome(lat: Double, lon: Double, label: String) {
+        prefs.edit()
+            .putLong("home_lat", lat.toRawBits())
+            .putLong("home_lon", lon.toRawBits())
+            .putString("home_label", label)
+            .apply()
+        home = loadHome()
+        arrivedAt = null
+        refreshModeUi()
+        renderTarget()
+        sfx.play(Sfx.Sound.HORN)
+        quip(Quips.homeSet(label))
+    }
+
+    private fun forgetHome() {
+        prefs.edit().remove("home_lat").remove("home_lon").remove("home_label").apply()
+        home = null
+        refreshModeUi()
+        renderTarget()
+        sfx.play(Sfx.Sound.TROMBONE, 0.6f)
+        quip(Quips.homeForgotten())
+    }
+
+    private fun showSetHomeDialog() {
+        val options = mutableListOf("📍  Use where I am right now", "⌨️  Type an address or coordinates")
+        if (home != null) options.add("🗑  Forget home")
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(if (home == null) "Where's your ship (home)?" else "Move your ship (home)")
+            .setItems(options.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> setHomeHere()
+                    1 -> askHomeAddress()
+                    2 -> forgetHome()
                 }
             }
-            main.postDelayed(this, wait)
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun setHomeHere() {
+        val me = here
+        if (me == null || !liveFix) {
+            quip(Quips.needFix())
+            return
         }
+        saveHome(me.latitude, me.longitude, "Home")
+        // swap the plain label for the street address when the phone can look it up
+        io.execute {
+            val address = reverseGeocode(me.latitude, me.longitude) ?: return@execute
+            main.post {
+                val h = home ?: return@post
+                if (!isDestroyed && h.lat == me.latitude && h.lon == me.longitude) {
+                    prefs.edit().putString("home_label", address).apply()
+                    home = loadHome()
+                    renderTarget()
+                    quip(Quips.homeSet(address))
+                }
+            }
+        }
+    }
+
+    private fun askHomeAddress() {
+        val input = EditText(this).apply {
+            hint = "Address, place name, or 40.51, 141.43"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS
+            setSingleLine(true)
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Where's your ship?")
+            .setMessage("Type an address, a place name, or paste coordinates or a Google Maps link.")
+            .setView(input)
+            .setPositiveButton("Set home") { _, _ ->
+                val text = input.text.toString().trim()
+                if (text.isNotEmpty()) lookUpHome(text)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun lookUpHome(text: String) {
+        val coords = Regex("""(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)""").find(text)
+        if (coords != null) {
+            val lat = coords.groupValues[1].toDouble()
+            val lon = coords.groupValues[2].toDouble()
+            if (lat in -90.0..90.0 && lon in -180.0..180.0) {
+                saveHome(lat, lon, if (text.length <= 40) text else "Home")
+                return
+            }
+        }
+        quip(Quips.homeLooking())
+        io.execute {
+            val found = forwardGeocode(text)
+            main.post {
+                if (isDestroyed) return@post
+                if (found == null) {
+                    sfx.play(Sfx.Sound.TROMBONE, 0.6f)
+                    quip(Quips.homeNotFound())
+                } else {
+                    saveHome(found.first, found.second, found.third)
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun forwardGeocode(text: String): Triple<Double, Double, String>? = try {
+        if (!Geocoder.isPresent()) {
+            null
+        } else {
+            val a = Geocoder(this, Locale.getDefault()).getFromLocationName(text, 1)?.firstOrNull()
+            if (a == null || !a.hasLatitude() || !a.hasLongitude()) null
+            else Triple(a.latitude, a.longitude, tidyAddress(a.getAddressLine(0)) ?: text)
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun reverseGeocode(lat: Double, lon: Double): String? = try {
+        if (!Geocoder.isPresent()) null
+        else tidyAddress(Geocoder(this, Locale.getDefault()).getFromLocation(lat, lon, 1)?.firstOrNull()?.getAddressLine(0))
+    } catch (e: Exception) {
+        null
+    }
+
+    /** "日本、〒031-0012 青森県八戸市…" -> "青森県八戸市…" */
+    private fun tidyAddress(line: String?): String? {
+        val s = line?.trim()?.ifEmpty { null } ?: return null
+        return s.replace(Regex("""^(日本|Japan)[、,]?\s*"""), "")
+            .replace(Regex("""^〒?\d{3}-\d{4}\s*"""), "")
+            .ifBlank { s }
     }
 
     // ---------------------------------------------------------------- actions
 
     private fun onRevealTapped() {
+        when (mode) {
+            Mode.BOTTLE -> {
+                spinBottle()
+                return
+            }
+            Mode.HOME -> {
+                val h = home
+                if (h == null) showSetHomeDialog() else navigate(h)
+                return
+            }
+            Mode.TREASURE -> {}
+        }
         val t = target()
         if (t == null) {
             compass.shake()
@@ -589,8 +1128,12 @@ class MainActivity : Activity(), SensorEventListener {
             quip(Quips.revealed())
             return
         }
+        navigate(t)
+    }
+
+    private fun navigate(p: Place) {
         val uri = Uri.parse(
-            "https://www.google.com/maps/dir/?api=1&destination=${t.lat},${t.lon}&travelmode=walking"
+            "https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lon}&travelmode=walking"
         )
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -607,7 +1150,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (me != null) places = places.sortedBy { me.distanceTo(it.location()) }
         pick = 0
         revealedTarget = null
-        refreshCategory()
+        refreshModeUi()
         sfx.play(
             when (desire) {
                 Desire.BEER -> Sfx.Sound.BEER
@@ -648,21 +1191,27 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    // ---------------------------------------------------------------- heading
+    // ---------------------------------------------------------------- sensors
 
     private fun startSensors() {
         val rotation = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        if (rotation != null) {
-            sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
-            return
-        }
         val acc = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val mag = sensors.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-        if (acc != null && mag != null) {
+        val linear = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        if (rotation != null) {
+            sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
+        } else if (acc != null && mag != null) {
             sensors.registerListener(this, acc, SensorManager.SENSOR_DELAY_GAME)
             sensors.registerListener(this, mag, SensorManager.SENSOR_DELAY_GAME)
         } else {
             quip("This phone has no compass. Face north and hope.")
+        }
+        // shake detection
+        hasLinearAccel = linear != null
+        if (linear != null) {
+            sensors.registerListener(this, linear, SensorManager.SENSOR_DELAY_GAME)
+        } else if (acc != null && rotation != null) {
+            sensors.registerListener(this, acc, SensorManager.SENSOR_DELAY_GAME)
         }
     }
 
@@ -673,9 +1222,11 @@ class MainActivity : Activity(), SensorEventListener {
                 SensorManager.getRotationMatrixFromVector(rot, e.values)
                 updateHeading()
             }
+            Sensor.TYPE_LINEAR_ACCELERATION -> feedShake(magnitude(e.values))
             Sensor.TYPE_ACCELEROMETER -> {
                 gravity = e.values.clone()
                 headingFromAccelMag()
+                if (!hasLinearAccel) feedShake(abs(magnitude(e.values) - SensorManager.GRAVITY_EARTH))
             }
             Sensor.TYPE_MAGNETIC_FIELD -> {
                 geomag = e.values.clone()
@@ -684,8 +1235,13 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+    private fun magnitude(v: FloatArray): Float = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-        if (accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE && sensor?.type != Sensor.TYPE_ACCELEROMETER) {
+        val t = sensor?.type
+        if (accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE &&
+            (t == Sensor.TYPE_MAGNETIC_FIELD || t == Sensor.TYPE_ROTATION_VECTOR)
+        ) {
             quip("Compass is confused. Wave the phone in a figure 8.")
         }
     }
@@ -795,7 +1351,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
-            quip(Quips.searching())
+            if (mode == Mode.TREASURE) quip(Quips.searching())
             startLocation()
         } else {
             quip("No location, no treasure. Tap here to allow it.")
@@ -854,6 +1410,7 @@ class MainActivity : Activity(), SensorEventListener {
             maybeFetch(force = true)
             return
         }
+        val showing = mode == Mode.TREASURE
         when (result) {
             is FindResult.Found -> {
                 fetchedAt = loc
@@ -861,15 +1418,21 @@ class MainActivity : Activity(), SensorEventListener {
                 fetchedTime = System.currentTimeMillis()
                 val me = here ?: loc
                 val wasEmpty = places.isEmpty()
-                val oldTarget = target()
+                val oldTarget = places.getOrNull(pick)
                 places = result.places.sortedBy { me.distanceTo(it.location()) }
                 // if you chose "next spot", keep pointing at that one after a re-search
                 val kept = if (pick != 0 && oldTarget != null) places.indexOf(oldTarget) else -1
                 pick = if (kept >= 0) kept else 0
                 saveCache(wanted, places)
-                if (wasEmpty || oldTarget != target()) {
+                val newTarget = places.getOrNull(pick)
+                if (showing && newTarget != null && (wasEmpty || oldTarget != newTarget)) {
                     quip(Quips.found(wanted))
                     sfx.play(Sfx.Sound.CHIME, 0.7f)
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastFoundSpeechMs > 20_000L) {
+                        lastFoundSpeechMs = now
+                        main.postDelayed({ if (mode == Mode.TREASURE) speakStatusQuietly() }, 900L)
+                    }
                 }
                 lastResultWasNothing = false
             }
@@ -880,13 +1443,18 @@ class MainActivity : Activity(), SensorEventListener {
                 places = emptyList()
                 pick = 0
                 saveCache(wanted, places)
-                quip(Quips.nothing())
-                if (!lastResultWasNothing) sfx.play(Sfx.Sound.TROMBONE)
+                if (showing) {
+                    quip(Quips.nothing())
+                    if (!lastResultWasNothing) {
+                        sfx.play(Sfx.Sound.TROMBONE)
+                        main.postDelayed({ voice.say(Quips.sayNothing()) }, 2400L)
+                    }
+                }
                 lastResultWasNothing = true
             }
             is FindResult.Failed -> {
                 // only happens outside the bundled map (not Japan/Mongolia)
-                quip("Outside the saved map and the online maps are down. Retrying…")
+                if (showing) quip("Outside the saved map and the online maps are down. Retrying…")
                 main.postDelayed({ maybeFetch(force = true) }, 15_000L)
             }
         }
@@ -895,6 +1463,11 @@ class MainActivity : Activity(), SensorEventListener {
             refetchWanted = false
             maybeFetch()
         }
+    }
+
+    /** Like speakStatus, but never nags about the sound setting. */
+    private fun speakStatusQuietly() {
+        if (soundMode == SOUND_ALL) speakStatus()
     }
 
     // ---------------------------------------------------------------- remembered spots

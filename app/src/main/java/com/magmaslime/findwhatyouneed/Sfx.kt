@@ -11,10 +11,13 @@ import kotlin.random.Random
  */
 class Sfx(context: Context) {
 
-    enum class Sound { LOCK, FANFARE, SPIN, REVEAL, BEER, CIGGIES, BOTH, TICK, CHIME, TROMBONE, GLUG, BEEP }
+    enum class Sound {
+        LOCK, FANFARE, SPIN, REVEAL, BEER, CIGGIES, BOTH, TICK, CHIME, TROMBONE, GLUG, BEEP,
+        CLICK, LASTCALL, HORN
+    }
 
     private val pool: SoundPool = SoundPool.Builder()
-        .setMaxStreams(4)
+        .setMaxStreams(6)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
@@ -43,7 +46,10 @@ class Sfx(context: Context) {
             Sound.CHIME to R.raw.sfx_chime,
             Sound.TROMBONE to R.raw.sfx_trombone,
             Sound.GLUG to R.raw.sfx_glug,
-            Sound.BEEP to R.raw.sfx_beep
+            Sound.BEEP to R.raw.sfx_beep,
+            Sound.CLICK to R.raw.sfx_click,
+            Sound.LASTCALL to R.raw.sfx_lastcall,
+            Sound.HORN to R.raw.sfx_horn
         )
         for ((sound, res) in raw) {
             try {

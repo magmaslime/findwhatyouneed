@@ -29,7 +29,7 @@ object Quips {
         )
     }
 
-    fun nothing() = "Nothing within 15 km. The compass suggests: water."
+    fun nothing() = "Nothing open within 30 km. The compass suggests: water."
 
     fun shaken() = any(
         "Don't shake the compass. It knows what it's doing.",
@@ -65,4 +65,77 @@ object Quips {
     fun drunkOn() = "Drunk mode on. The needle drinks as the night goes on."
 
     fun drunkOff() = "Drunk mode off. The needle sobers up instantly. Unlike you."
+
+    // ---------------------------------------------------------------- sound modes
+
+    fun soundAll() = "Sound effects and the pirate voice. Turn up the media volume."
+
+    fun soundSfx() = "Sound effects only. The pirate keeps his mouth shut."
+
+    fun soundMuted() = "Muted. Stealth mode for sneaking out."
+
+    fun noVoice() = "No English text-to-speech voice on this phone, so the pirate can't talk. " +
+        "Add one in Settings › Text-to-speech."
+
+    // ---------------------------------------------------------------- home
+
+    fun homeMode(hasHome: Boolean) =
+        if (hasHome) "The needle points to your ship. Steady as she goes."
+        else "No ship yet. Tap SET YOUR HOME (at home, or type the address)."
+
+    fun homeSet(label: String) = "Ship moored at: $label"
+
+    fun homeForgotten() = "Ship forgotten. A free pirate once more."
+
+    fun homeArrived() = any("Welcome aboard, captain. Drink some water.", "Home sweet ship. Water, then bed.")
+
+    fun homeNotFound() = "Couldn't find that. Try a fuller address, or coordinates like 40.51, 141.43."
+
+    fun homeLooking() = "Looking that up…"
+
+    fun needFix() = "Still getting a GPS fix. Try again in a few seconds."
+
+    // ---------------------------------------------------------------- spin the bottle
+
+    fun bottleIntro() = "Phone flat in the middle of the table. Tap SPIN or shake it."
+
+    fun bottleSpinning() = any("Round and round she goes…", "Who's buying? Fate decides…", "No touching the table!")
+
+    fun bottleStopped() = any(
+        "The bottle has spoken. Red end pays!",
+        "Red end buys the next round. No appeals.",
+        "Destiny has chosen. Wallet out!"
+    )
+
+    // ---------------------------------------------------------------- last call
+
+    fun lastCall(name: String, mins: Int) = "LAST CALL! $name closes in $mins min. RUN!"
+
+    fun justClosed(name: String) = "$name just closed. Pointing to the next one."
+
+    // ---------------------------------------------------------------- spoken by the pirate
+
+    fun sayTarget(kind: String, dist: String, dir: String) = any(
+        "Arr! A $kind, $dist $dir.",
+        "Treasure spotted! $dist $dir, matey.",
+        "Ahoy! $kind ahead. $dist $dir."
+    ).replace(" .", ".")
+
+    fun sayHome(dist: String, dir: String) = "The ship be $dist $dir. Steady now, captain.".replace(" .", ".")
+
+    fun sayArrived() = any("Shiver me timbers, ye found the treasure!", "Treasure found! Now go get yer grog.")
+
+    fun sayHomeArrived() = "Welcome aboard, captain. Drink some water, ye scallywag."
+
+    fun sayLastCall(mins: Int) = "Last call! It closes in $mins minutes. Run, ye scallywag!"
+
+    fun sayNothing() = "Nothing within thirty kilometres. Ye be stranded, matey."
+
+    fun sayShaken() = any("Oi! Stop shakin' me!", "Avast! Hands off the compass!", "Arr, ye'll make me seasick!")
+
+    fun sayBottle() = any("The bottle has spoken! That scallywag pays!", "Arr, there be yer sucker. Pay up, matey!")
+
+    fun sayNoFix() = "Patience. The compass be thinkin'."
+
+    fun sayNoHome() = "Ye have no ship, matey. Set yer home first."
 }
