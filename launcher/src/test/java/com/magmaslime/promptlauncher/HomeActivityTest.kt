@@ -316,13 +316,63 @@ class HomeActivityTest {
         shot("5-folder")
 
         // Out again.
-        val inside = find { it is android.widget.GridView }!!
+        val inside = find { it is FolderGrid }!!
         val mail = find(inside) { it.contentDescription == "Mail" }!!
         drag(centre(mail.tag as View), window.width / 2f to window.height * 0.12f, cell(0, 5), hold = 700, rest = 700)
         val after = items().single { it.type == "folder" }
         assertEquals("Stuff", after.text)
         assertEquals(listOf("app.camera", "app.chess"), after.apps)
         assertEquals(0 to 5, items().first { it.app == "app.mail" }.let { it.x to it.y })
+    }
+
+    @Test fun foldersCanBeEditedFromInside() {
+        val all = names.map { "app.${it.lowercase()}" }
+        store().save(Layout(Theme(iconShape = "rounded"), listOf(Page(4, 6, listOf(Item("folder", 0, 0, 1, 1, text = "Big", apps = all.drop(1)), Item("app", 1, 0, 1, 1, app = all[0])))), emptyList(), emptyMap()), null)
+        controller.destroy()
+        launch()
+        fun inside() = items().single { it.type == "folder" }.apps
+        fun grid() = find { it is FolderGrid } as FolderGrid
+        fun app(name: String) = centre(find(grid()) { it.contentDescription == name }!!.tag as View)
+        press("Big")
+
+        // Held between apps, the folder starts to wiggle and stays open.
+        val o = IntArray(2).also { grid().getLocationInWindow(it) }
+        touch(o[0] + grid().width * 0.9f, o[1] + grid().height * 0.9f, hold = 700)
+        settle()
+        shot("13-folder-edit")
+        assertNotNull(described("Finish folder"))
+
+        // Dragging reorders.
+        val (x, y) = app("Chat")
+        drag(x to y, app("Maps"), hold = 700, rest = 300) { shot("13-folder-drag") }
+        assertEquals(listOf("app.browser", "app.camera", "app.maps", "app.chat"), inside().take(4))
+        assertEquals(11, inside().size)
+
+        // The minus takes an app out; the plus puts one in.
+        val f = find(grid()) { it.contentDescription == "Camera" }!!.parent as android.widget.FrameLayout
+        val (bx, by) = f.badgeCentre()!!
+        touch(bx, by)
+        assertTrue("app.camera" !in inside())
+        press("Undo in folder")
+        assertTrue("app.camera" in inside())
+        press("Add to folder")
+        val list = find { it is TickList } as TickList
+        list.setSelection(list.count - 1)
+        settle()
+        press("Phone, off")
+        press("Save")
+        assertEquals("app.phone", inside().last())
+        assertTrue(items().none { it.app == "app.phone" })
+        press("Finish folder")
+        assertNull(described("Finish folder"))
+        assertNotNull("the folder should stay open", find { it is FolderGrid })
+        assertEquals(setOf("app.phone") + all, inside().toSet())
+
+        // From an app's menu too.
+        val (cx, cy) = app("Chess")
+        touch(cx, cy, hold = 700)
+        press("Edit Folder")
+        assertNotNull(described("Finish folder"))
     }
 
     @Test fun dragToDockAndToANewPage() {

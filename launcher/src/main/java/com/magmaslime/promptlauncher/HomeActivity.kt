@@ -53,6 +53,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
@@ -515,22 +516,35 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun undo() {
         val old = store.undo()
         if (old == null) toast("Nothing to undo") else {
+            val open = folderItem()
             screen = old
             dropDrawer()
             render(glide = true)
+            if (folder != null) {
+                // The same folder may be somewhere else, or hold other apps, in the older screen.
+                if (open != null) findFolder(open)
+                val now = folderItem()
+                if (now == null) closeFolder() else {
+                    folderName?.setText(now.text ?: "Folder")
+                    refreshFolder()
+                }
+            }
         }
     }
 
     private fun edit(on: Boolean) {
         editing = on
         if (!on) {
+            val open = folderItem()
             val tidy = Edit.tidy(screen)
             if (tidy != screen) {
                 screen = tidy
                 store.save(tidy, null)
+                if (folder != null && open != null) findFolder(open)
             }
         }
         render(glide = true)
+        refreshFolder()
         if (page.toFloat() != scroll.target) goTo(page)
     }
 
@@ -550,7 +564,9 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private var folder: FrameLayout? = null
     private var folderPanel: View? = null
-    private var folderGrid: GridView? = null
+    private var folderGrid: FolderGrid? = null
+    private var folderScroll: ScrollView? = null
+    private var folderBar: View? = null
     private var folderName: EditText? = null
     private var folderFrom = RectF()
     private var folderAt = Place.Cell(0, 0)
@@ -563,7 +579,6 @@ class HomeActivity : Activity(), Blocks.Actions {
         if (folder != null || index < 0) return
         folderAt = Place.Cell(page, index)
         folderFrom = from.inWindow()
-        val rows = (folderApps().size + 3) / 4
         val title = EditText(this).apply {
             setText(item.text ?: "Folder")
             textSize = 28f
@@ -577,27 +592,44 @@ class HomeActivity : Activity(), Blocks.Actions {
             setPadding(0, 0, 0, dp(14))
             setOnEditorActionListener { _, _, _ -> saveName(); folder?.requestFocus(); hideKeyboard(this); true }
         }
-        val grid = appGrid({ folderApps() }) { Place.InFolder(folderAt.page, folderAt.index, it.id) }.apply {
+        val icons = Blocks(this, apps, screen.theme.copy(text = "#FFFFFF", iconSize = 1.0, font = "sans"), this)
+        val grid = FolderGrid(this, object : FolderGrid.Actions {
+            override fun build(app: App) = icons.docked(app, labels = true)
+            override fun remove(app: String) = remove(Place.InFolder(folderAt.page, folderAt.index, app))
+            override fun held(app: String?, frame: FrameLayout?) {
+                if (app != null && frame != null) {
+                    root.hold(Held(Place.InFolder(folderAt.page, folderAt.index, app), Item("app", 0, 0, 1, 1, app = app), frame, frame.anchor))
+                } else if (!editing) {
+                    root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    edit(true)
+                }
+            }
+        })
+        val list = ScrollView(this).apply {
             background = GradientDrawable().apply { setColor(0x59FFFFFF); cornerRadius = dp(32).toFloat() }
             clipToOutline = true
-            setPadding(dp(12), dp(16), dp(12), dp(16))
+            isVerticalScrollBarEnabled = false
+            addView(grid)
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
             addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(grid, LinearLayout.LayoutParams(MATCH_PARENT, minOf(rows * dp(102) + dp(24), root.height * 6 / 10)))
+            addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0))
         }
         val cover = FrameLayout(this).apply {
             setBackgroundColor(0x59000000)
             isFocusableInTouchMode = true
+            setPadding(0, insets.top, 0, insets.bottom)
             setOnClickListener { closeFolder() }
             addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER).also { it.setMargins(dp(22), 0, dp(22), 0) })
         }
         folder = cover
         folderPanel = panel
         folderGrid = grid
+        folderScroll = list
         folderName = title
+        refreshFolder()
         cover.alpha = 0f
         root.addView(cover, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         cover.requestFocus()
@@ -641,6 +673,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         folder = null
         folderPanel = null
         folderGrid = null
+        folderScroll = null
+        folderBar = null
         folderName = null
         folderOpen.snapTo(0f)
     }
@@ -941,7 +975,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             size("Taller", R.drawable.ic_tall, 0, 1)
             size("Shorter", R.drawable.ic_tall, 0, -1)
         }
-        if (from != Place.New && !editing) list += Choice("Edit Home Screen", R.drawable.ic_apps) { closeFolder(); edit(true) }
+        if (from != Place.New && !editing) list += Choice(if (from is Place.InFolder) "Edit Folder" else "Edit Home Screen", R.drawable.ic_apps) { edit(true) }
         if (from != Place.New) {
             list += Choice(if (from is Place.InFolder) "Remove from Folder" else "Remove from Home Screen", R.drawable.ic_remove, danger = true) { remove(from) }
         }
@@ -978,28 +1012,34 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun editBar() = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(14), dp(6), dp(14), dp(2))
-        fun glass() = GradientDrawable().apply { setColor(0x8C505055.toInt()); cornerRadius = dp(18).toFloat() }
-        fun button(name: String, icon: Int, action: (View) -> Unit) = addView(ImageView(context).apply {
-            setImageResource(icon)
-            setPadding(dp(15), dp(8), dp(15), dp(8))
-            background = glass()
-            contentDescription = name
-            setOnClickListener { action(it) }
-        }, LinearLayout.LayoutParams(dp(50), dp(36)).also { it.marginEnd = dp(8) })
-        button("Add", R.drawable.ic_plus) { gallery() }
-        button("Undo", R.drawable.ic_undo) { undo() }
-        button("More", R.drawable.ic_more) { moreMenu(it) }
+        addView(barButton("Add", R.drawable.ic_plus) { gallery() })
+        addView(barButton("Undo", R.drawable.ic_undo) { undo() })
+        addView(barButton("More", R.drawable.ic_more) { moreMenu(it) })
         addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        addView(TextView(context).apply {
-            text = "Done"
-            textSize = 16f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setPadding(dp(18), 0, dp(18), 0)
-            background = glass()
-            setOnClickListener { edit(false) }
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)))
+        addView(doneButton())
+    }
+
+    private fun glass() = GradientDrawable().apply { setColor(0x8C505055.toInt()); cornerRadius = dp(18).toFloat() }
+
+    private fun barButton(name: String, icon: Int, action: (View) -> Unit) = ImageView(this).apply {
+        setImageResource(icon)
+        setPadding(dp(15), dp(8), dp(15), dp(8))
+        background = glass()
+        contentDescription = name
+        setOnClickListener { action(it) }
+        layoutParams = LinearLayout.LayoutParams(dp(50), dp(36)).also { it.marginEnd = dp(8) }
+    }
+
+    private fun doneButton() = TextView(this).apply {
+        text = "Done"
+        textSize = 16f
+        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        setPadding(dp(18), 0, dp(18), 0)
+        background = glass()
+        setOnClickListener { edit(false) }
+        layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(36))
     }
 
     /** Everything that can be added besides apps, shown as it will look. */
@@ -1164,7 +1204,48 @@ class HomeActivity : Activity(), Blocks.Actions {
         if (from is Place.InFolder) if (folderItem() == null) closeFolder() else refreshFolder()
     }
 
-    private fun refreshFolder() = (folderGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged()
+    /** Brings an open folder up to date with its contents and with whether things are being edited. */
+    private fun refreshFolder() {
+        val grid = folderGrid ?: return
+        val inside = folderApps()
+        grid.fill(inside, editing, (lifted?.from as? Place.InFolder)?.app)
+        folderScroll?.let { s ->
+            s.layoutParams = s.layoutParams.apply { height = minOf(grid.heightFor(inside.size), root.height * 6 / 10) }
+        }
+        val cover = folder ?: return
+        folderBar?.let { cover.removeView(it) }
+        folderBar = if (!editing) null else LinearLayout(this).apply {
+            setPadding(dp(14), dp(6), dp(14), dp(2))
+            addView(barButton("Add to folder", R.drawable.ic_plus) { chooseForFolder() })
+            addView(barButton("Undo in folder", R.drawable.ic_undo) { undo() })
+            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(doneButton().apply { contentDescription = "Finish folder" })
+        }.also { cover.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, dp(52), Gravity.TOP)) }
+    }
+
+    /** Changes elsewhere can shift where the open folder is. */
+    private fun findFolder(item: Item) {
+        screen.pages.forEachIndexed { p, page -> page.items.indexOf(item).let { if (it >= 0) folderAt = Place.Cell(p, it) } }
+    }
+
+    private fun chooseForFolder() {
+        saveName()
+        val item = folderItem() ?: return
+        val here = item.apps.toSet()
+        lateinit var s: Sheet
+        fun title(n: Int) = "${item.text ?: "Folder"} · $n"
+        val list = TickList(
+            this, listOf("In this folder" to folderApps(), "Other apps" to apps.all.filter { it.id !in here && it.id !in store.hidden }),
+            here, { apps.icon(it, screen.theme.iconShape) }, { null },
+        ) { s.heading.text = title(it.size) }
+        s = sheet(title(here.size), list) {
+            val inside = item.apps.filter { it in list.ticked } + apps.all.map { it.id }.filter { it in list.ticked && it !in here }
+            if (inside == item.apps) return@sheet
+            apply(Edit.fillFolder(screen, folderAt, inside))
+            findFolder(item.copy(apps = inside))
+            if (inside.isEmpty()) closeFolder() else refreshFolder()
+        }
+    }
 
     /** A tap while editing: the minus removes, a folder opens, a widget shows its sizes, empty space finishes. */
     private fun tapped(h: Held?, x: Float, y: Float) {
@@ -1205,7 +1286,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         data class Onto(val index: Int) : Target
         data class Cell(val x: Int, val y: Int) : Target
         data class Dock(val index: Int) : Target
-        data class InFolder(val position: Int) : Target
+        data class InFolder(val order: List<String>) : Target
     }
 
     private var lifted: Held? = null
@@ -1255,7 +1336,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         when (val f = h.from) {
             is Place.Cell -> views.getOrNull(f.page)?.takeIf { f.index < it.childCount }?.frame(f.index)?.visibility = View.INVISIBLE
             is Place.Dock -> dockItems.firstOrNull { it.first == f.index }?.second?.visibility = View.INVISIBLE
-            is Place.InFolder -> h.frame?.visibility = View.INVISIBLE
+            is Place.InFolder -> refreshFolder()
             Place.New -> Unit
         }
     }
@@ -1270,12 +1351,23 @@ class HomeActivity : Activity(), Blocks.Actions {
 
         if (folder != null && folderOpen.target > 0f) {
             val grid = folderGrid ?: return
-            val r = grid.inWindow()
-            if (r.contains(cx, cy)) {
-                val at = grid.pointToPosition((cx - r.left).toInt(), (cy - r.top).toInt())
-                target = Target.InFolder(if (at == GridView.INVALID_POSITION) folderApps().size else at)
+            val list = folderScroll ?: return
+            val r = list.inWindow()
+            val near = dp(28).toFloat()
+            // A little over the edge still counts as inside, so scrolling a long folder doesn't leave it.
+            if (cx > r.left - near && cx < r.right + near && cy > r.top - near && cy < r.bottom + near) {
+                val o = grid.inWindow()
+                val mine = h.item.app!!
+                val order = (grid.order - mine).toMutableList()
+                order.add(grid.positionAt(cx - o.left, cy - o.top).coerceAtMost(order.size), mine)
+                grid.arrange(order)
+                target = Target.InFolder(order)
+                folderPull = if (cy < r.top + near) -1 else if (cy > r.bottom - near) 1 else 0
+                main.removeCallbacks(folderScroller)
+                if (folderPull != 0) main.postDelayed(folderScroller, 16)
                 return
             }
+            main.removeCallbacks(folderScroller)
             // Carried out of the folder and on over the home screen.
             closeFolder()
         }
@@ -1304,6 +1396,18 @@ class HomeActivity : Activity(), Blocks.Actions {
             turning = turn
             main.removeCallbacks(turner)
             if (turn != 0) main.postDelayed(turner, 450)
+        }
+    }
+
+    private var folderPull = 0
+
+    /** Scrolls a long folder while an app is held at its top or bottom edge. */
+    private val folderScroller = object : Runnable {
+        override fun run() {
+            val list = folderScroll ?: return
+            if (lifted == null || !list.canScrollVertically(folderPull)) return
+            list.scrollBy(0, folderPull * dp(5))
+            main.postDelayed(this, 16)
         }
     }
 
@@ -1357,7 +1461,10 @@ class HomeActivity : Activity(), Blocks.Actions {
             is Target.Cell -> Edit.toCell(screen, h.from, h.item, page, t.x, t.y)
             is Target.Onto -> Edit.onto(screen, h.from, app!!, page, t.index, folderNameFor(screen.pages[page].items[t.index].app, app))
             is Target.Dock -> Edit.toDock(screen, h.from, app!!, t.index)
-            is Target.InFolder -> (h.from as? Place.InFolder)?.let { Edit.reorder(screen, it, t.position) }
+            is Target.InFolder -> (h.from as? Place.InFolder)?.let {
+                // Apps that are missing from the phone aren't shown, but keep their place in the folder.
+                Edit.fillFolder(screen, Place.Cell(it.page, it.index), t.order + (screen.pages[it.page].items[it.index].apps - t.order.toSet()))
+            }
             null -> null
         }
         if (new == null) {
@@ -1385,6 +1492,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val show = {
             render()
             h.frame?.visibility = View.VISIBLE
+            refreshFolder()
             root.removeView(g)
         }
         if (g == null || h.from == Place.New || !ValueAnimator.areAnimatorsEnabled()) show()
@@ -1394,6 +1502,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private fun stopCarrying() {
         main.removeCallbacks(turner)
+        main.removeCallbacks(folderScroller)
         turning = 0
         lifted = null
         ghost = null
@@ -1408,6 +1517,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         h.frame?.visibility = View.VISIBLE
         root.removeView(g)
         render()
+        refreshFolder()
     }
 
     // ---- all apps

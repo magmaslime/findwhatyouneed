@@ -100,11 +100,22 @@ object Edit {
         return if (d.dock.count { it != null } > DOCK_SIZE) null else d.done()
     }
 
-    /** Moves an app to position [to] inside its own folder. */
-    fun reorder(l: Layout, from: Place.InFolder, to: Int): Layout {
-        val f = l.pages[from.page].items[from.index]
-        val apps = (f.apps - from.app).toMutableList().apply { add(to.coerceIn(0, size), from.app) }
-        return replace(l, from.page, from.index, f.copy(apps = apps))
+    /**
+     * Makes a folder hold exactly [apps]. Ones added are taken from wherever else they were on the pages.
+     * An emptied folder disappears.
+     */
+    fun fillFolder(l: Layout, at: Place.Cell, apps: List<String>): Layout {
+        val added = apps - l.pages[at.page].items[at.index].apps.toSet()
+        return l.copy(pages = l.pages.mapIndexed { p, page ->
+            page.copy(items = page.items.mapIndexedNotNull { i, item ->
+                when {
+                    p == at.page && i == at.index -> item.copy(apps = apps).takeIf { apps.isNotEmpty() }
+                    item.type == "app" -> item.takeIf { it.app !in added }
+                    item.type == "folder" -> item.copy(apps = item.apps - added.toSet()).takeIf { it.apps.isNotEmpty() }
+                    else -> item
+                }
+            })
+        })
     }
 
     fun rename(l: Layout, page: Int, index: Int, name: String) = replace(l, page, index, l.pages[page].items[index].copy(text = name))

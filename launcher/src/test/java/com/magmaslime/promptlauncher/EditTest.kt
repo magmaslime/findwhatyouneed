@@ -54,7 +54,11 @@ class EditTest {
         assertEquals(listOf("d"), one.at(0, 2, 0)!!.apps)
         val none = Edit.remove(one, Place.InFolder(0, one.pages[0].items.indexOfFirst { it.type == "folder" }, "d"))
         assertTrue(none.pages[0].items.none { it.type == "folder" })
-        assertEquals(listOf("d", "c"), Edit.reorder(start, Place.InFolder(0, 2, "c"), 1).at(0, 2, 0)!!.apps)
+        assertEquals(listOf("d", "c"), Edit.fillFolder(start, Place.Cell(0, 2), listOf("d", "c")).at(0, 2, 0)!!.apps)
+        val more = Edit.fillFolder(start, Place.Cell(0, 2), listOf("c", "d", "a", "e"))
+        assertEquals(Edit.apps(start), Edit.apps(more))
+        assertTrue(more.pages.none { p -> p.items.any { it.app == "a" || it.app == "e" } })
+        assertNull(Edit.fillFolder(start, Place.Cell(0, 2), emptyList()).at(0, 2, 0))
     }
 
     @Test fun addsPagesWhenFullAndTidiesThem() {
