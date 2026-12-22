@@ -137,8 +137,8 @@ class HomeActivity : Activity(), Blocks.Actions {
             val old = if (store.upgraded) screen else Preset.upgrade(screen, apps.ids)
             val calm = if (store.design >= 1) old else Preset.calm(old, apps.ids, apps.phone()) ?: old
             store.upgraded = true
+            val new = if (store.design >= 3) Preset.fill(calm) else Preset.arrange(calm, ranked)
             store.design = DESIGN
-            val new = Preset.arrange(calm, ranked)
             if (new != screen) {
                 store.save(new, undoable = screen)
                 screen = new
@@ -192,7 +192,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             couldListen = allowed
             render()
         }
-        if (screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" } }) Weather.refresh(this)
+        if (screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" || "weather" in it.cards } }) Weather.refresh(this)
     }
 
     override fun onStart() {
@@ -371,6 +371,68 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     private var darkInk = false
+
+    private fun fitWallpaper() {
+        toast("Pick your wallpaper picture")
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), WALLPAPER_REQUEST)
+        } catch (_: Exception) {
+            toast("There's no app to pick a picture with")
+        }
+    }
+
+    /** The tallest stretch of rows on the first page with nothing in them, in window coordinates. */
+    fun gap(): RectF {
+        val v = views[0]
+        val free = (0 until v.page.rows).map { y -> v.page.items.none { y >= it.y && y < it.y + it.h } }
+        var from = 0
+        var count = 0
+        var run = 0
+        free.forEachIndexed { y, empty ->
+            run = if (empty) run + 1 else 0
+            if (run > count) { count = run; from = y - run + 1 }
+        }
+        val r = if (count == 0) v.cell(0, 0, v.page.cols, v.page.rows) else v.cell(0, from, v.page.cols, count)
+        // Not inWindow(), which would include the page's place while it slides.
+        val p = pager.inWindow()
+        r.offset(p.left + v.left, p.top + v.top)
+        return r.apply { inset(dp(4).toFloat(), dp(12).toFloat()) }
+    }
+
+    fun fit(picture: Bitmap, found: Fit.Found = Fit.find(picture)): FitDialog {
+        if (editing) edit(false)
+        closeFolder()
+        showing?.dismiss(atOnce = true)
+        page = 0
+        scroll.snapTo(0f)
+        val front = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        val measure = View.MeasureSpec.EXACTLY
+        // Leaving edit mode changes the page's size, which has to settle before it is drawn.
+        root.measure(View.MeasureSpec.makeMeasureSpec(root.width, measure), View.MeasureSpec.makeMeasureSpec(root.height, measure))
+        root.layout(root.left, root.top, root.right, root.bottom)
+        home.draw(Canvas(front))
+        return FitDialog(this, picture, found, gap(), front) { useWallpaper(it) }.also { it.show() }
+    }
+
+    private fun useWallpaper(b: Bitmap) = kotlin.concurrent.thread {
+        val done = try {
+            val m = WallpaperManager.getInstance(this)
+            m.suggestDesiredDimensions(b.width, b.height)
+            // The lock screen keeps its own picture.
+            m.setBitmap(b, null, false, WallpaperManager.FLAG_SYSTEM) != 0
+        } catch (_: Exception) {
+            false
+        }
+        main.post { toast(if (done) "Wallpaper set" else "The phone didn’t allow changing the wallpaper") }
+        // Its colours are worked out a moment later, and decide between black and white text.
+        main.postDelayed({
+            if (!isDestroyed && lightWallpaper() != darkInk) {
+                darkInk = !darkInk
+                render()
+            }
+        }, 1500)
+    }
 
     /** The theme with an actual colour in place of "auto". */
     private fun look(): Theme = screen.theme.let { if (it.text == "auto") it.copy(text = if (darkInk) "#1C1C1E" else "#FFFFFF") else it }
@@ -1098,6 +1160,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         from.inWindow(), null,
         listOf(
             Choice("Ask Claude", R.drawable.ic_ask) { showAsk() },
+            Choice("Fit Wallpaper", R.drawable.ic_image) { fitWallpaper() },
             Choice("Change Wallpaper", R.drawable.ic_image) { startSafely(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
             Choice("Paste a Layout", R.drawable.ic_paste) { paste() },
             Choice("Settings", R.drawable.ic_settings) { settings() },
@@ -1185,6 +1248,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         row(block("Suggestions", Item("suggestions", 0, 0, 4, 1), 104))
         row(block("Big clock", Item("hero", 0, 0, 4, 2), 170))
         row(block("Now playing", Item("music", 0, 0, 4, 1), 108))
+        row(block("Weather this week", Item("weather", 0, 0, 4, 2), 190))
         row(block("Weather", Item("weather", 0, 0, 2, 2), 150), block("Rings", Item("rings", 0, 0, 2, 2), 150))
         val stack = Item("stack", 0, 0, 2, 2, cards = listOf("weather", "calendar", "rings", "screentime"))
         row(block("Stack: swipe up and down", stack, 150), block("Photo", Item("photo", 0, 0, 2, 2), 150))
@@ -2005,6 +2069,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.link("Icon colour", paints.firstOrNull { it.first == paint }?.second ?: paint) {
                 choose("Icon colour", paints, paint) { theme(t.copy(grayscale = it == "grey", tint = it.takeIf { c -> c.startsWith("#") })) }
             }
+            rows.link("Fit wallpaper", note = "Places your picture in the empty space on the first page.") { fitWallpaper() }
             val packs = listOf("" to "None") + IconPack.installed(this)
             rows.link("Icon pack", packs.firstOrNull { it.first == store.iconPack }?.second ?: "None") {
                 if (packs.size == 1) toast("No icon pack is installed. You can get them from the Play Store.") else choose("Icon pack", packs, store.iconPack) {
@@ -2155,6 +2220,17 @@ class HomeActivity : Activity(), Blocks.Actions {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         if (widgets.result(request, result)) return
+        if (request == WALLPAPER_REQUEST) {
+            val uri = data?.data ?: return
+            kotlin.concurrent.thread {
+                val picture = Fit.load(this, uri)
+                val found = picture?.let { Fit.find(it) }
+                main.post {
+                    if (picture == null || found == null) toast("That picture couldn’t be opened") else if (!isDestroyed) fit(picture, found)
+                }
+            }
+            return
+        }
         if (request == PHOTO_REQUEST) {
             val uri = data?.data ?: return
             val at = choosing ?: return
@@ -2176,8 +2252,9 @@ class HomeActivity : Activity(), Blocks.Actions {
         const val HOME_REQUEST = 1
 
         /** Raise to give existing phones a redesign made from what is on their screen. */
-        const val DESIGN = 3
+        const val DESIGN = 4
         const val PHOTO_REQUEST = 71
+        const val WALLPAPER_REQUEST = 73
         const val CALENDAR_REQUEST = 72
     }
 }

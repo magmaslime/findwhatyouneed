@@ -73,7 +73,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "suggestions" -> suggestions(item)
             "hero" -> HeroClock(context, Color.parseColor(item.color ?: theme.text)).tap { v -> CLOCKS.firstNotNullOfOrNull { apps[it] }?.let { actions.open(it, v) } }
             "music" -> MusicCard(context, editing) { actions.player(it) }
-            "weather" -> WeatherTile(context).let { tile(it, "Weather", item, emptyList()).tap { actions.weather() } }
+            "weather" -> WeatherTile(context).let { sized(it, "Weather", item).tap { actions.weather() } }
             "rings" -> tile(RingsTile(context), "Battery", item, emptyList())
             "stack" -> StackView(
                 context, item.cards.map { build(Item(it, 0, 0, item.w, item.h)).apply { setPadding(0, 0, 0, 0) } }, (stacks["${item.cards}"] ?: 0).coerceIn(item.cards.indices), Color.parseColor(theme.text),

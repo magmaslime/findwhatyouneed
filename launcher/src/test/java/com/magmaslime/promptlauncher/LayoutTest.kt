@@ -169,7 +169,7 @@ class LayoutTest {
         val back = Layout.parse(l.toJson(), null)
         assertEquals(emptyList<String>(), back.problems)
         assertEquals(l, back.layout)
-        assertTrue(l.pages[2].items.any { it.type == "stack" })
+        assertEquals("weather", l.pages[2].items[0].type)
     }
 
     @Test fun agendaPicksWhatIsNext() {
@@ -200,5 +200,20 @@ class LayoutTest {
         assertEquals("content://x", rest.single { it.type == "photo" }.text)
         for (p in new.pages) p.items.forEachIndexed { i, it -> assertTrue("$it", p.fits(it, i)) }
         assertEquals("a second time changes nothing", new, Preset.arrange(new, listOf("f", "b")))
+    }
+
+    @Test fun fillKeepsWhatWasPicked() {
+        val page = Page(4, 6, emptyList())
+        fun with(vararg i: Item) = Layout(Theme(), listOf(page, page, page.copy(items = i.toList())), emptyList(), emptyMap())
+        // The phone's third page: nothing picked by hand, so it is replaced.
+        val full = Preset.fill(with(Item("stack", 0, 0, 2, 2, cards = listOf("weather", "countdown")), Item("controls", 0, 2, 4, 1))).pages[2]
+        assertEquals("every cell is used", 28, full.items.sumOf { it.w * it.h })
+        full.items.forEachIndexed { i, it -> assertTrue(full.fits(it, i)) }
+        val widget = Item("widget", 0, 3, 4, 2, widget = 5)
+        val kept = Preset.fill(with(widget)).pages[2]
+        assertEquals(widget, kept.items[0])
+        assertTrue(kept.items.size > 2)
+        kept.items.forEachIndexed { i, it -> assertTrue(kept.fits(it, i)) }
+        assertEquals("2027-03-31", Preset.fill(with(Item("countdown", 0, 0, 2, 2, format = "2027-03-31"))).pages[2].items.single { it.type == "countdown" }.format)
     }
 }

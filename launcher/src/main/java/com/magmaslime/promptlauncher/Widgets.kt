@@ -185,10 +185,14 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
             grey -> 0xFF5B6B7C.toInt() to 0xFF93A3B1.toInt()
             else -> 0xFF2F80ED.toInt() to 0xFF7CC4FA.toInt()
         }
-        paint.shader = LinearGradient(0f, 0f, 0f, s, top, bottom, Shader.TileMode.CLAMP)
+        paint.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), top, bottom, Shader.TileMode.CLAMP)
         card(canvas, Color.WHITE)
         paint.shader = null
         paint.color = Color.WHITE
+        if (width > height * 1.4f && n != null) {
+            week(canvas, n)
+            return
+        }
         fun text(words: String, size: Float, y: Float, face: String) {
             paint.typeface = Typeface.create(face, Typeface.NORMAL)
             paint.textSize = s * size
@@ -206,6 +210,43 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
         val old = (System.currentTimeMillis() - Weather.at) / 3_600_000
         text(if (old >= 3) "Updated ${if (old < 48) "$old h" else "${old / 24} days"} ago" else "H ${n.high}°  L ${n.low}°", 0.085f, 0.88f, "sans-serif-medium")
         sky(canvas, s, n)
+    }
+
+    /** Now on the left, what it's doing on the right, and the coming days below. */
+    private fun week(canvas: Canvas, n: Weather.Now) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val u = resources.displayMetrics.density * minOf(1f, w / (330 * resources.displayMetrics.density))
+        val pad = 16 * u
+        val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        fun text(words: String, x: Float, y: Float, size: Float, align: Paint.Align, face: Typeface = medium) {
+            paint.color = Color.WHITE
+            paint.typeface = face
+            paint.textSize = size * u
+            paint.textAlign = align
+            canvas.drawText(words, x, y, paint)
+        }
+        fun picture(cx: Float, cy: Float, size: Float, of: Weather.Now) {
+            canvas.save()
+            canvas.translate(cx - size * 0.76f, cy - size * 0.4f)
+            paint.textAlign = Paint.Align.LEFT
+            sky(canvas, size, of)
+            canvas.restore()
+        }
+        val old = (System.currentTimeMillis() - Weather.at) / 3_600_000
+        text(n.city, pad, pad + 12 * u, 14f, Paint.Align.LEFT)
+        text("${n.degrees}°", pad, pad + 54 * u, 42f, Paint.Align.LEFT, Typeface.create("sans-serif-light", Typeface.NORMAL))
+        picture(w - pad - 20 * u, pad + 10 * u, 130 * u, n)
+        text(n.words, w - pad, pad + 51 * u, 14f, Paint.Align.RIGHT)
+        text(if (old >= 3) "Updated ${if (old < 48) "$old h" else "${old / 24} days"} ago" else "H ${n.high}°  L ${n.low}°", w - pad, pad + 68 * u, 13f, Paint.Align.RIGHT)
+        val days = n.days.take(5)
+        val each = (w - 2 * pad) / maxOf(1, days.size)
+        days.forEachIndexed { i, d ->
+            val x = pad + each * (i + 0.5f)
+            text(d.name, x, h - pad - 54 * u, 12f, Paint.Align.CENTER)
+            picture(x, h - pad - 33 * u, 95 * u, Weather.Now("", 0, 0, 0, d.code, true))
+            text("${d.high}° ${d.low}°", x, h - pad - 1 * u, 12f, Paint.Align.CENTER)
+        }
     }
 
     private fun sky(canvas: Canvas, s: Float, n: Weather.Now) {

@@ -89,17 +89,33 @@ object Preset {
         loose.take(4).forEachIndexed { i, a -> apps = apps.copy(items = apps.items + a.copy(x = i, y = 2, w = 1, h = 1)) }
         folders.take(2).forEachIndexed { i, f -> apps = apps.copy(items = apps.items + f.copy(x = i * 2, y = 3, w = 2, h = 2)) }
 
-        val small = Page(4, 6, listOf(
-            Item("stack", 0, 0, 2, 2, cards = listOf("weather", "countdown")),
-            Item("stack", 2, 0, 2, 2, cards = listOf("rings", "screentime", "breathe")),
-            Item("controls", 0, 2, 4, 1),
-        ))
-        var new = l.copy(pages = listOf(l.pages[0], apps, small))
+        var new = l.copy(pages = listOf(l.pages[0], apps, WIDGETS))
         val mine = items.filter { it.type !in BUILT_IN || (it.type == "photo" && it.text != null) || (it.type == "countdown" && it.format != null) }
         val more = folders.drop(2).map { it.copy(w = 1, h = 1) } + (if (group.size == 1) loose.drop(4) else emptyList())
         for (m in more) new = Edit.add(new, m, 1) ?: return l
         for (m in mine) new = Edit.add(new, m.copy(w = minOf(m.w, 4), h = minOf(m.h, 6)), 2) ?: return l
         return new
+    }
+
+    /** The third page: weather for the week, two pairs side by side, and the buttons lowest, near the thumb. */
+    private val WIDGETS = Page(4, 7, listOf(
+        Item("weather", 0, 0, 4, 2),
+        Item("screentime", 0, 2, 2, 2), Item("countdown", 2, 2, 2, 2),
+        Item("analog", 0, 4, 2, 2), Item("breathe", 2, 4, 2, 2),
+        Item("controls", 0, 6, 4, 1),
+    ))
+
+    /** Fills the third page with widgets. Anything there that was picked by hand stays, with widgets in the gaps around it. */
+    fun fill(l: Layout): Layout {
+        if (l.pages.size < 3) return if (l.pages.size == 2) l.copy(pages = l.pages + WIDGETS) else l
+        val old = l.pages[2]
+        val dated = old.items.firstOrNull { it.type == "countdown" && it.format != null }
+        val mine = old.items.any { it !== dated && (it.type !in BUILT_IN || it.type == "app" || it.type == "folder" || it.type == "photo") }
+        val new = if (!mine) WIDGETS.copy(items = WIDGETS.items.map { if (it.type == "countdown" && dated != null) dated.copy(x = it.x, y = it.y, w = 2, h = 2) else it })
+        else WIDGETS.items.fold(old) { p, w ->
+            if (p.items.any { it.type == w.type || w.type in it.cards }) p else p.place(w)?.let { p.copy(items = p.items + it) } ?: p
+        }
+        return l.copy(pages = l.pages.mapIndexed { i, p -> if (i == 2) new else p })
     }
 
     private val BUILT_IN = setOf("app", "folder", "stack", "weather", "rings", "calendar", "analog", "brief", "controls", "screentime", "breathe", "countdown", "photo", "battery", "clock", "date", "suggestions")

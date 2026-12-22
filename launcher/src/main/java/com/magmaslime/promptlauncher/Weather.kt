@@ -17,7 +17,10 @@ import kotlin.math.roundToInt
 
 /** The weather for one city, from open-meteo.com, which needs no account. Only the city is sent, never the phone's position. */
 object Weather {
-    class Now(val city: String, val degrees: Int, val high: Int, val low: Int, val code: Int, val day: Boolean) {
+    /** [name] is such as Wed. */
+    class Day(val name: String, val code: Int, val high: Int, val low: Int)
+
+    class Now(val city: String, val degrees: Int, val high: Int, val low: Int, val code: Int, val day: Boolean, val days: List<Day> = emptyList()) {
         val words get() = when (code) {
             0 -> if (day) "Sunny" else "Clear"
             1, 2 -> "Partly cloudy"
@@ -64,7 +67,7 @@ object Weather {
         views.forEach { it.invalidate() }
         val city = city(c)
         val age = System.currentTimeMillis() - p.getLong("weatherAt", 0)
-        if (busy || city.isEmpty() || (saved != null && age in 0..1_800_000)) return
+        if (busy || city.isEmpty() || (now?.days?.isNotEmpty() == true && age in 0..1_800_000)) return
         busy = true
         thread {
             val got = runCatching { fetch(city, Locale.getDefault().country == "US") }.getOrNull()
@@ -87,7 +90,7 @@ object Weather {
         val found = get("$places/v1/search?count=1&name=" + URLEncoder.encode(city, "UTF-8")).getJSONArray("results").getJSONObject(0)
         val w = get(
             "$forecast/v1/forecast?latitude=${found.getDouble("latitude")}&longitude=${found.getDouble("longitude")}" +
-                "&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto" +
+                "&current=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=6&timezone=auto" +
                 if (fahrenheit) "&temperature_unit=fahrenheit" else "",
         )
         return w.put("city", found.getString("name")).toString()
@@ -97,9 +100,18 @@ object Weather {
         val o = JSONObject(s)
         val c = o.getJSONObject("current")
         val d = o.getJSONObject("daily")
+        val high = d.getJSONArray("temperature_2m_max")
+        val low = d.getJSONArray("temperature_2m_min")
+        val dates = d.optJSONArray("time")
+        val codes = d.optJSONArray("weather_code")
+        // The first is today, which is already shown.
+        val days = if (dates == null || codes == null) emptyList() else (1 until dates.length()).filter { !high.isNull(it) && !low.isNull(it) && !codes.isNull(it) }.map {
+            val name = java.time.LocalDate.parse(dates.getString(it)).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault())
+            Day(name, codes.getInt(it), high.getDouble(it).roundToInt(), low.getDouble(it).roundToInt())
+        }
         Now(
             o.getString("city"), c.getDouble("temperature_2m").roundToInt(), d.getJSONArray("temperature_2m_max").getDouble(0).roundToInt(),
-            d.getJSONArray("temperature_2m_min").getDouble(0).roundToInt(), c.getInt("weather_code"), c.getInt("is_day") == 1,
+            d.getJSONArray("temperature_2m_min").getDouble(0).roundToInt(), c.getInt("weather_code"), c.getInt("is_day") == 1, days,
         )
     } catch (_: Exception) {
         null

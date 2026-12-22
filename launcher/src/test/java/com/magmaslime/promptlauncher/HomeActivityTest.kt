@@ -410,6 +410,52 @@ class HomeActivityTest {
         assertNotNull(shadowOf(home).lastRequestedPermission)
     }
 
+    @Test fun wallpaperFitsTheGap() {
+        relaunchCalm()
+        store().save(saved().let { l -> l.copy(theme = l.theme.copy(text = "#1C1C1E"), pages = l.pages.map { p -> p.copy(items = p.items.filter { it.type != "suggestions" }) }) }, null)
+        controller.destroy()
+        launch()
+        // Whatever the picture's size and wherever the cats are in it.
+        val b = Bitmap.createBitmap(900, 2400, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(0xFFBFBFBF.toInt())
+        val black = android.graphics.Paint().apply { color = Color.BLACK }
+        for ((x, y) in listOf(180f to 1250f, 700f to 1200f, 440f to 1600f, 150f to 1950f, 740f to 2050f)) {
+            c.drawCircle(x, y, 90f, black)
+            c.drawRect(x - 70, y, x + 70, y + 220, black)
+        }
+        val real = System.getenv("LAYOUT")?.let { File(it, "wall.png") }?.takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+        for ((name, picture) in listOfNotNull("made" to b, real?.let { "real" to it })) {
+            org.robolectric.shadows.ShadowToast.reset()
+            val dialog = home.fit(picture)
+            settle()
+            val gap = home.gap()
+            val decor = dialog.window!!.decorView
+            System.getenv("SCREENSHOTS")?.let { f ->
+                val s = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
+                decor.draw(Canvas(s))
+                File(f, "16-fit-$name.png").outputStream().use { s.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            val out = dialog.view.result()
+            val box = Fit.find(out).box!!
+            assertEquals(0xFFBFBFBF.toInt(), out.getPixel(3, 3))
+            assertTrue("$box in $gap", box.top >= gap.top - 12 && box.bottom <= gap.bottom + 12 && box.left >= gap.left - 12 && box.right <= gap.right + 12)
+            assertTrue("fills it one way", box.width() > gap.width() * 0.93 || box.height() > gap.height() * 0.93)
+            val button = find(decor) { it is TextView && it.text == "Set Wallpaper" }!!
+            button.performClick()
+            repeat(100) { if (org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == null) { Thread.sleep(50); settle() } }
+            assertEquals("Wallpaper set", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+            val file = android.app.WallpaperManager.getInstance(app).getWallpaperFile(android.app.WallpaperManager.FLAG_SYSTEM)!!
+            val set = android.graphics.BitmapFactory.decodeFileDescriptor(file.fileDescriptor)
+            assertEquals(window.width to window.height, set.width to set.height)
+        }
+        // No plain background: covers the screen instead.
+        val busy = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
+        for (x in 0 until 300) for (y in 0 until 300) busy.setPixel(x, y, Color.rgb(x * 255 / 300, y * 255 / 300, (x * y) % 255))
+        assertNull(Fit.find(busy).box)
+        home.fit(busy).dismiss()
+    }
+
     /** Answers like the phone's calendar storage. */
     class FakeCalendar : android.content.ContentProvider() {
         override fun onCreate() = true
@@ -716,7 +762,7 @@ class HomeActivityTest {
     private fun goRight() = touch(window.width * 0.8f, window.height * 0.55f, window.width * 0.2f, window.height * 0.55f)
 
     private fun weather(city: String, code: Int) = app.getSharedPreferences("launcher", 0).edit().putString("city", city)
-        .putString("weather", """{"city":"$city","current":{"temperature_2m":8.4,"weather_code":$code,"is_day":1},"daily":{"temperature_2m_max":[11.2],"temperature_2m_min":[2.6]}}""")
+        .putString("weather", """{"city":"$city","current":{"temperature_2m":8.4,"weather_code":$code,"is_day":1},"daily":{"time":["2026-12-22","2026-12-23","2026-12-24","2026-12-25","2026-12-26","2026-12-27"],"weather_code":[$code,0,2,3,61,71],"temperature_2m_max":[11.2,12,10,9,8,5],"temperature_2m_min":[2.6,3,2,1,-1,-10]}}""")
         .putLong("weatherAt", System.currentTimeMillis()).commit()
 
     private fun relaunchCalm() {
