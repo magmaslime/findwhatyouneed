@@ -56,6 +56,8 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "folder" -> folder(item)
             "list" -> list(item)
             "clock" -> clock(item, "h:mm", "HH:mm", 96)
+            "calendar" -> tile(CalendarTile(context, Color.parseColor(theme.accent)), "Calendar", item, CALENDARS)
+            "analog" -> tile(ClockTile(context), "Clock", item, CLOCKS)
             "date" -> clock(item, "EEEE d MMMM", "EEEE d MMMM", 28)
             "battery" -> Battery(context).also { style(it, item, 40) }
             "text" -> label(item, item.text.orEmpty(), 40)
@@ -213,6 +215,20 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         }
     }.apply { addView(image, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER_HORIZONTAL)) }
 
+    /** A widget-like square with its name below. Tapping opens the first of [opens] that is installed. */
+    private fun tile(view: View, words: String, item: Item, opens: List<String>) = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        contentDescription = words
+        addView(capped(view, Int.MAX_VALUE, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        if (theme.labels) addView(
+            name(words, item, 11).also { it.gravity = Gravity.CENTER },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) },
+        )
+        opens.firstNotNullOfOrNull { apps[it] }?.let { app -> tap { actions.open(app, view) } }
+    }
+
     private fun list(item: Item) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = gravity(item)
@@ -289,6 +305,8 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     }
 
     private companion object {
+        val CALENDARS = listOf("com.samsung.android.calendar", "com.google.android.calendar")
+        val CLOCKS = listOf("com.sec.android.app.clockpackage", "com.google.android.deskclock")
         val PILLS = setOf("ask", "search", "drawer")
         val GREY = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
     }

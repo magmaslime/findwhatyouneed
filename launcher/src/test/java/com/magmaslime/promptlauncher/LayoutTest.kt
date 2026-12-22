@@ -17,7 +17,7 @@ class LayoutTest {
         JSONObject("""{"theme":{},"pages":[{"cols":4,"rows":4,"items":[$items]}],"dock":["a"],"gestures":{"swipeUp":"drawer"}}""")
 
     @Test fun roundTrip() {
-        val start = Layout.starter(listOf("a", "b"), listOf("a", "b", "c", "d"))
+        val start = Preset.build(known.associateWith { it }, listOf("a", "b"))
         val back = Layout.parse(start.toJson(), known)
         assertEquals(emptyList<String>(), back.problems)
         assertEquals(start, back.layout)
@@ -38,6 +38,13 @@ class LayoutTest {
         assertEquals(listOf("a", "b", null), page.items.map { it.app })
         page.items.forEachIndexed { i, it -> assertTrue(page.fits(it, ignore = i)) }
         assertEquals(5, p.problems.size) // overlap, unknown app, colour, outside, type
+    }
+
+    @Test fun sortsJapaneseApps() {
+        for ((id, name) in listOf("jp.ne.paypay.android.app" to "PayPay", "com.kouzoh.mercari" to "メルカリ", "jp.x" to "ｶﾗｵｹ", "com.nttdocomo.keitai.payment" to "d払い"))
+            assertTrue(id, Preset.isJapanese(id, name))
+        for ((id, name) in listOf("com.taobao.taobao" to "淘宝", "air.com.amateral.hitblow" to "Hit＆Blow", "com.whatsapp" to "WhatsApp"))
+            assertTrue(id, !Preset.isJapanese(id, name))
     }
 
     @Test fun garbageStillDraws() {

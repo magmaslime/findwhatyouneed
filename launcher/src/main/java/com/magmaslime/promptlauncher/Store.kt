@@ -59,6 +59,11 @@ class Store(context: Context) {
         get() = prefs.getString("recent", "").orEmpty().split('\u0000').filter { it.isNotEmpty() }
         set(v) = prefs.edit().putString("recent", v.takeLast(5).joinToString("\u0000")).apply()
 
+    /** The [Preset.VERSION] this phone has already been given. */
+    var preset: Int
+        get() = prefs.getInt("preset", 0)
+        set(v) = prefs.edit().putInt("preset", v).apply()
+
     /** Counts opens from this launcher, so Claude can put the apps that matter within reach. */
     fun opened(id: String) {
         val o = read("opens") ?: JSONObject()

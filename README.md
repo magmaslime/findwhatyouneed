@@ -35,13 +35,14 @@ The `launcher/` folder holds a second app: an Android home screen that Claude re
 
 **Download:** [PromptLauncher.apk](https://github.com/magmaslime/findwhatyouneed/releases/latest/download/PromptLauncher.apk) (Android 8 or newer)
 
-- **Ask from the phone:** swipe down or tap the ask box. Needs a Claude API key (long-press the home screen → *Settings*), billed per use.
+- **Ask from the phone:** double-tap the home screen, or long-press it → *Ask Claude*. Needs a Claude API key (long-press the home screen → *Settings*), billed per use.
 - **Ask without a key:** type the request, tap *Claude app*, copy the reply, then long-press the home screen → *Paste a layout*.
 - **By hand:** long-press → *Move things by hand*. Drag to move, tap to resize or remove.
 - **Undo:** long-press → *Undo last change*, up to 30 steps.
 - **Default home screen:** tap *Set as home screen* at the top. If Android shows no question, its *Default home app* page opens; choose Prompt Launcher there.
 - **Motion:** pages, the app drawer and folders follow your finger and settle on springs, at the screen's highest refresh rate.
-- **All apps:** swipe up. Hold an app there to add it to the home screen or uninstall it.
+- **Search:** swipe down or tap *Search*.
+- **All apps:** swipe up, or swipe left past the last page. Hold an app there to add it to the home screen or uninstall it.
 
 Claude can place apps, folders, app lists, a clock, date, battery, text, search and ask boxes on a grid over several pages, and set the dock, gestures, colours, font and icon style. It can't show other apps' widgets or notifications.
 

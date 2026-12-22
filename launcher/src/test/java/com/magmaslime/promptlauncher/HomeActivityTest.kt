@@ -226,7 +226,7 @@ class HomeActivityTest {
         val view = find { it is PageView } as PageView
         val p = IntArray(2).also { view.getLocationInWindow(it) }
         val cw = view.width / 4f
-        val ch = view.height / 7f
+        val ch = view.height / 6f
         touch(p[0] + cw * (at.x + .5f), p[1] + ch * (at.y + .5f), p[0] + cw * 3.5f, p[1] + ch * 4.5f)
         val now = saved().pages[0].items.first { it.app == at.app }
         assertEquals(3 to 4, now.x to now.y)
@@ -310,7 +310,7 @@ class HomeActivityTest {
         assertEquals(android.provider.Settings.ACTION_HOME_SETTINGS, shadowOf(home).nextStartedActivity.action)
     }
 
-    /** Renders someone's own layout: LAYOUT=<folder with layout.json and apps.txt>. */
+    /** Renders the preset for a given set of apps: LAYOUT=<folder with apps.txt, one app id per word>. */
     @Test fun customLayout() {
         val folder = File(System.getenv("LAYOUT") ?: return)
         val service = shadowOf(app.getSystemService(LauncherApps::class.java))
@@ -320,23 +320,31 @@ class HomeActivityTest {
             Shadow.extract<FakeInfo>(info).name = n
             service.addActivity(Process.myUserHandle(), info)
         }
-        val json = Layout.extractJson(File(folder, "layout.json").readText())!!
-        assertEquals(emptyList<String>(), Layout.parse(json, ids.toSet()).problems)
         controller.destroy()
-        Store(app).save(Layout.parse(json, null).layout, null)
+        Store(app).preset = 0 // as after an update
         launch()
         shot("9-custom")
-        val (x, y) = centre(described("Money")!!)
+        val (x, y) = centre(described("Japan")!!)
         touch(x, y)
         settle()
         shot("9-custom-folder")
     }
 
-    @Test fun askWithoutKeyExplains() {
+    @Test fun swipeDownSearches() {
         val x = window.width / 2f
         touch(x, window.height * 0.3f, x, window.height * 0.7f)
+        assertTrue(find { it is EditText }!!.isFocused)
+    }
+
+    @Test fun pullingPastTheLastPageShowsAllApps() {
+        touch(window.width * 0.9f, window.height / 2f, window.width * 0.2f, window.height / 2f)
+        assertNotNull(find { it is EditText })
+    }
+
+    @Test fun askWithoutKeyExplains() {
+        menu(0)
         val d = ShadowAlertDialog.getLatestAlertDialog()
-        assertNotNull("swipe down opened no prompt", d)
+        assertNotNull("no prompt", d)
         assertEquals("Add key", d.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
     }
 
@@ -344,6 +352,6 @@ class HomeActivityTest {
         val before = saved()
         use("hello there")
         assertEquals(before, saved())
-        assertTrue(text("Ask Claude to change this") != null)
+        assertTrue(described("Calendar") != null)
     }
 }

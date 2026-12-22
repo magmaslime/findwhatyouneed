@@ -103,7 +103,11 @@ class HomeActivity : Activity(), Blocks.Actions {
         super.onCreate(state)
         store = Store(this)
         apps = Apps(this).apply { reload() }
-        screen = store.layout() ?: Layout.starter(apps.favourites(), apps.all.map { it.id }).also { store.save(it, null) }
+        val saved = store.layout()
+        screen = if (saved != null && store.preset >= Preset.VERSION) saved else {
+            store.preset = Preset.VERSION
+            Preset.build(apps.names, apps.favourites()).also { store.save(it, undoable = saved) }
+        }
 
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -235,18 +239,38 @@ class HomeActivity : Activity(), Blocks.Actions {
         if (views.size > 1) home.addView(
             Dots(this, views.size, Color.parseColor(theme.text)).also { dots = it }, LinearLayout.LayoutParams(MATCH_PARENT, dp(18)),
         )
+        if (!editing && screen.pages.none { p -> p.items.any { it.type == "search" } }) {
+            home.addView(searchButton(), LinearLayout.LayoutParams(WRAP_CONTENT, dp(32)).also {
+                it.gravity = Gravity.CENTER_HORIZONTAL
+                it.setMargins(0, dp(4), 0, dp(8))
+            })
+        }
         if (editing) home.addView(editBar(), LinearLayout.LayoutParams(MATCH_PARENT, dp(84)))
         else {
             val dock = screen.dock.mapNotNull { apps[it] }
             if (dock.isNotEmpty()) home.addView(LinearLayout(this).apply {
                 setPadding(dp(8), dp(10), dp(8), dp(10))
                 clipChildren = false
-                background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = dp(30).toFloat() }
+                background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = dp(34).toFloat() }
                 dock.forEach { addView(blocks.appView(it, null, labels = false), LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)) }
             }, LinearLayout.LayoutParams(MATCH_PARENT, dp(84)).also { it.setMargins(dp(12), dp(4), dp(12), dp(8)) })
         }
         if (!scroll.running) scroll.snapTo(page.toFloat()) else placePages(scroll.value)
         if (glide) glideFrom(before)
+    }
+
+    /** The small capsule above the dock. */
+    private fun searchButton() = TextView(this).apply {
+        text = "Search"
+        textSize = 13f
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        setPadding(dp(13), 0, dp(15), 0)
+        background = GradientDrawable().apply { setColor(0x73505055); cornerRadius = dp(16).toFloat() }
+        val glass = getDrawable(R.drawable.ic_search)!!.mutate().apply { setBounds(0, 0, dp(13), dp(13)); setTint(Color.WHITE) }
+        setCompoundDrawablesRelative(glass, null, null, null)
+        compoundDrawablePadding = dp(5)
+        setOnClickListener { openDrawer(true) }
     }
 
     private fun Item.identity() = when (type) {
@@ -438,6 +462,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun gesture(name: String) {
         when (val a = screen.gestures[name] ?: "none") {
             "drawer" -> openDrawer(false)
+            "search" -> openDrawer(true)
             "ask" -> showAsk()
             "none" -> Unit
             else -> apps[a.removePrefix("app:")]?.let { launch(it, null) }
@@ -555,6 +580,9 @@ class HomeActivity : Activity(), Blocks.Actions {
                     val v = -s.xVelocity / width
                     val to = Math.round(scroll.value + v * 0.18f).coerceIn(fromPage - 1, fromPage + 1)
                     goTo(to, v.coerceIn(-12f, 12f))
+                    // Pulling past the last page brings in all apps, like the App Library.
+                    val pulled = from - (ev.x - downX) / width - views.lastIndex
+                    if (fromPage == views.lastIndex && ev.actionMasked == MotionEvent.ACTION_UP && pulled > 0.3f) openDrawer(false)
                 }
                 Drag.DRAWER -> {
                     val v = -s.yVelocity / drawerReach
@@ -974,9 +1002,9 @@ class HomeActivity : Activity(), Blocks.Actions {
             addView(models)
             addView(Button(context).apply { text = "Make this my home screen"; setOnClickListener { becomeDefault() } })
             addView(Button(context).apply {
-                text = "Start over with the first layout"
+                text = "Start over with the iPhone-style layout"
                 setOnClickListener {
-                    apply(Layout.starter(apps.favourites(), apps.all.map { it.id }))
+                    apply(Preset.build(apps.names, apps.favourites()))
                     toast("Done. Undo brings your old screen back.")
                 }
             })

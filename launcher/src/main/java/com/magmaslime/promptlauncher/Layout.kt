@@ -57,7 +57,7 @@ data class Layout(
     val theme: Theme,
     val pages: List<Page>,
     val dock: List<String>,
-    /** swipeUp / swipeDown / doubleTap -> drawer, ask, none or app:<id> */
+    /** swipeUp / swipeDown / doubleTap -> drawer, search, ask, none or app:<id> */
     val gestures: Map<String, String>,
 ) {
     fun toJson(): JSONObject {
@@ -94,6 +94,7 @@ data class Layout(
     companion object {
         val TYPES = setOf(
             "app", "folder", "list", "clock", "date", "battery", "text", "ask", "search", "drawer",
+            "calendar", "analog",
         )
         val GESTURES = listOf("swipeUp", "swipeDown", "doubleTap")
         val FONTS = setOf("sans", "light", "condensed", "serif", "mono")
@@ -234,9 +235,9 @@ data class Layout(
             for (k in GESTURES) {
                 val v = g.str(k) ?: continue
                 when {
-                    v == "drawer" || v == "ask" || v == "none" -> gestures[k] = v
+                    v == "drawer" || v == "search" || v == "ask" || v == "none" -> gestures[k] = v
                     v.startsWith("app:") -> app(v.removePrefix("app:"), "gestures.$k")?.let { gestures[k] = "app:$it" }
-                    else -> problems += "gestures.$k: \"$v\" is not drawer, ask, none or app:<id>"
+                    else -> problems += "gestures.$k: \"$v\" is not drawer, search, ask, none or app:<id>"
                 }
             }
             return Parsed(Layout(theme, pages, dock.take(7), gestures), problems)
@@ -244,22 +245,6 @@ data class Layout(
 
         private fun JSONObject.str(key: String): String? =
             if (isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
-
-        /** First-run home screen. [favourites] are the phone, messages, browser and camera apps, if found. */
-        fun starter(favourites: List<String>, others: List<String>): Layout {
-            val items = mutableListOf(
-                Item("clock", 0, 0, 4, 2),
-                Item("date", 0, 2, 4, 1),
-                Item("ask", 0, 3, 4, 1, bg = "#33FFFFFF"),
-            )
-            others.filter { it !in favourites }.take(8).forEachIndexed { i, a ->
-                items += Item("app", i % 4, 5 + i / 4, 1, 1, app = a)
-            }
-            return Layout(
-                Theme(iconShape = "rounded"), listOf(Page(4, 7, items)), favourites.take(5),
-                mapOf("swipeUp" to "drawer", "swipeDown" to "ask", "doubleTap" to "none"),
-            )
-        }
     }
 }
 
