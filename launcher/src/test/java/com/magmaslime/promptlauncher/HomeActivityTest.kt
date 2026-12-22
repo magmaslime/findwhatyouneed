@@ -375,6 +375,54 @@ class HomeActivityTest {
         assertNotNull(described("Finish folder"))
     }
 
+    @Test fun newWidgetsStacksAndBigFolders() {
+        val all = names.map { "app.${it.lowercase()}" }
+        val start = Layout(
+            Theme(iconShape = "rounded", labels = false),
+            listOf(Page(4, 6, listOf(Item("weather", 0, 0, 2, 2), Item("rings", 2, 0, 2, 2), Item("folder", 0, 2, 1, 1, text = "Big", apps = all), Item("countdown", 2, 2, 2, 2), Item("breathe", 2, 4, 2, 2)))),
+            emptyList(), mapOf("swipeUp" to "drawer"),
+        )
+        store().save(start, null)
+        store().design = 1
+        controller.destroy()
+        launch()
+        assertEquals(2, saved().pages.size)
+        val stack = find { it is StackView } as StackView
+        val (x, y) = centre(stack)
+        touch(x, y + 60, x, y - 160)
+        assertEquals(1, stack.current)
+        assertNull("the drawer stays shut", described("Suggestions")?.takeIf { it.isShown && find { v -> v is EditText } != null })
+        touch(x, y - 60, x, y + 160)
+        assertEquals(0, stack.current)
+
+        val (fx, fy) = icon("Big")
+        touch(fx, fy, hold = 700)
+        press("Big Folder")
+        assertEquals(2, items().single { it.type == "folder" }.w)
+        shot("14-stack")
+        press("Camera")
+        assertEquals("app.camera", store().opens().last().app)
+
+        touch(window.width * 0.9f, fy, window.width * 0.1f, fy)
+        shot("14-today")
+        press("Brief")
+        assertNotNull(shadowOf(home).lastRequestedPermission)
+    }
+
+    @Test fun drawerHasKindsAndSums() {
+        touch(window.width / 2f, window.height * 0.7f, window.width / 2f, window.height * 0.2f)
+        press("Games")
+        shot("14-games")
+        val field = find { it is EditText } as EditText
+        field.setText("12*12")
+        settle()
+        shot("14-sum")
+        val line = find { it is TextView && it.text.startsWith("= 144") }!!
+        val (x, y) = centre(line)
+        touch(x, y)
+        assertEquals("144", app.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text)
+    }
+
     @Test fun dragToDockAndToANewPage() {
         edit()
         val y = window.height - 60f * home.resources.displayMetrics.density

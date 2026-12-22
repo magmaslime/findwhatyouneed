@@ -141,4 +141,35 @@ class LayoutTest {
             }
         }
     }
+
+    @Test fun sums() {
+        assertEquals("14", Calc.solve("2+3*4"))
+        assertEquals("-9", Calc.solve("-3^2"))
+        assertEquals("0.3", Calc.solve("0.1 + 0.2"))
+        assertEquals("1500", Calc.solve("(1,000+500)×1="))
+        assertEquals("30", Calc.solve("200*15%"))
+        for (no in listOf("7-", "2048", "1/0", "7-eleven", "(1+2", "1..2+3", "")) assertNull(no, Calc.solve(no))
+    }
+
+    @Test fun screenTimeAddsUp() {
+        val e = listOf(Triple(1, "a", 0L), Triple(1, "b", 100L), Triple(2, "a", 110L), Triple(16, "", 150L), Triple(1, "a", 400L))
+        assertEquals(mapOf("a" to 200L, "b" to 50L), Usage.spent(e, 500))
+    }
+
+    @Test fun countsDays() {
+        val now = java.util.Calendar.getInstance().apply { set(2026, 11, 22, 23, 59, 0) }
+        assertEquals(10, CountdownTile.days(null, now))
+        assertEquals(0, CountdownTile.days("2026-12-22", now))
+        assertEquals(1, CountdownTile.days("2026-12-23", now))
+        assertEquals(0, CountdownTile.days("2020-01-01", now))
+    }
+
+    @Test fun stacksSurviveSaving() {
+        val l = Preset.today(Layout(Theme(tint = "#FF6EA8FF"), listOf(Page(4, 6, listOf(Item("weather", 0, 0, 2, 2)))), emptyList(), mapOf("swipeUp" to "drawer", "swipeDown" to "ask", "doubleTap" to "lock")))
+        val back = Layout.parse(l.toJson(), null)
+        assertEquals(emptyList<String>(), back.problems)
+        assertEquals(l, back.layout)
+        assertEquals("stack", l.pages[0].items[0].type)
+        assertEquals("a second time changes nothing", l, Preset.today(l))
+    }
 }

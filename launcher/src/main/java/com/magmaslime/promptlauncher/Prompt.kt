@@ -19,23 +19,27 @@ Layout format:
     "iconShape": "original | circle | rounded | square",
     "iconSize": 0.5 to 2.0 (1.0 is normal),
     "grayscale": true or false (icons without colour),
-    "labels": true or false (names under icons)
+    "labels": true or false (names under icons),
+    "tint": "optional colour; paints every icon in shades of it"
   },
   "pages": [ { "cols": 2-12, "rows": 3-20, "items": [ ... ] } ],
   "dock": [ up to 7 app ids, always visible at the bottom; [] hides the dock ],
   "gestures": { "swipeUp": "...", "swipeDown": "...", "doubleTap": "..." }
 }
-A gesture is "drawer" (all apps), "search" (all apps with the keyboard open), "ask" (the box where the user types to you), "notifications" (pulls down the notifications), "none" or "app:<app id>". Swiping left and right changes page. There are at most 8 pages; the first is home.
+A gesture is "drawer" (all apps), "search" (all apps with the keyboard open), "ask" (the box where the user types to you), "notifications" (pulls down the notifications), "lock" (turns the screen off), "none" or "app:<app id>". Swiping left and right changes page. There are at most 8 pages; the first is home.
 
 Every item sits on its page's grid: x and y are the 0-based column and row of its top left cell, w and h its size in cells. Items must stay inside the grid and must not overlap.
 Item types:
 - app: "app" is an app id. "show": "icon", "text" or "both".
-- folder: "apps" is a list of app ids, "text" its name.
+- folder: "apps" is a list of app ids, "text" its name. At 2x2 or bigger the first eight apps open with one tap.
 - list: "apps" as rows of names. "show": "text" or "both" (small icon and name). Rows that do not fit are cut off, so allow about one grid row per app.
 - clock, date: optional "format", an Android date pattern such as "HH:mm" or "EEEE d MMMM". Without it the phone's own style is used.
 - calendar: a white square tile with today's date. - analog: a square clock face with hands. Both look best at 2x2 cells.
 - hero: the time in huge poster lettering with the date above and the weather below; best at 4x2.
 - music: what is playing, with buttons; 4x1. Invisible while nothing plays. - weather: a square tile with the weather. - rings: a square tile with rings for battery, day and year. Both squares are best at 2x2.
+- stack: several widgets in one place, swiped up and down. "cards" is a list of two or more of weather, calendar, analog, rings, screentime, breathe, countdown, brief. Best at 2x2.
+- brief: greeting, next calendar events and weather; 4x2. - controls: torch, internet, sound and timer buttons; 4x1.
+- screentime: today's phone use. - breathe: a breathing exercise. - countdown: days until a date; "text" is its name, "format" the date as yyyy-MM-dd. - photo: a picture the user picks by tapping it; keep its "text" as it is. All four are squares, best at 2x2.
 - battery: battery percentage.
 - suggestions: a row of the apps the user is likely to want now, chosen by the launcher; one app per column of width, so usually 4x1.
 - widget: another app's widget. "widget" is its number. - shortcut: opens one part of an app, using "app", "shortcut" and "text". You can move, resize or remove the widgets and shortcuts in the current layout, but not make new ones; the user adds them by hand.

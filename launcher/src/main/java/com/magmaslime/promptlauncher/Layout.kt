@@ -14,6 +14,8 @@ data class Theme(
     val iconSize: Double = 1.0,
     val grayscale: Boolean = false,
     val labels: Boolean = true,
+    /** Paints every icon in shades of this colour. */
+    val tint: String? = null,
 )
 
 data class Item(
@@ -36,6 +38,8 @@ data class Item(
     val widget: Int? = null,
     /** Which of the app's shortcuts this opens. */
     val shortcut: String? = null,
+    /** The widgets in a stack, by type. */
+    val cards: List<String> = emptyList(),
 ) {
     fun overlaps(o: Item) = x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h
 }
@@ -75,6 +79,7 @@ data class Layout(
             .put("iconSize", theme.iconSize)
             .put("grayscale", theme.grayscale)
             .put("labels", theme.labels)
+            .putOpt("tint", theme.tint)
         val ps = JSONArray()
         for (p in pages) {
             val items = JSONArray()
@@ -85,6 +90,7 @@ data class Layout(
                     .putOpt("show", i.show).putOpt("color", i.color).putOpt("bg", i.bg)
                     .putOpt("size", i.size).putOpt("widget", i.widget).putOpt("shortcut", i.shortcut)
                 if (i.apps.isNotEmpty()) o.put("apps", JSONArray(i.apps))
+                if (i.cards.isNotEmpty()) o.put("cards", JSONArray(i.cards))
                 if (i.radius != 16) o.put("radius", i.radius)
                 if (i.align != "center") o.put("align", i.align)
                 items.put(o)
@@ -100,7 +106,10 @@ data class Layout(
             "app", "folder", "list", "clock", "date", "battery", "text", "ask", "search", "drawer",
             "calendar", "analog", "suggestions", "widget", "shortcut",
             "hero", "music", "weather", "rings",
+            "stack", "brief", "screentime", "breathe", "countdown", "photo", "controls",
         )
+        val CARDS = listOf("weather", "calendar", "analog", "rings", "screentime", "breathe", "countdown", "brief")
+        private val DATE = Regex("\\d{4}-\\d{1,2}-\\d{1,2}")
         val GESTURES = listOf("swipeUp", "swipeDown", "doubleTap")
         val FONTS = setOf("sans", "light", "condensed", "serif", "mono")
         val SHAPES = setOf("original", "circle", "rounded", "square")
@@ -183,6 +192,7 @@ data class Layout(
                 iconSize = t.optDouble("iconSize", 1.0).let { if (it.isNaN()) 1.0 else it.coerceIn(0.5, 2.0) },
                 grayscale = t.optBoolean("grayscale", false),
                 labels = t.optBoolean("labels", true),
+                tint = color(t, "tint", "theme"),
             )
 
             val pages = mutableListOf<Page>()
@@ -217,6 +227,18 @@ data class Layout(
                         problems += "$where.shortcut: missing; shortcuts can only be moved, not made"
                         continue
                     }
+                    val given = o.optJSONArray("cards")
+                    val cards = if (type == "stack") (0 until (given?.length() ?: 0)).map { given!!.optString(it) }.filter { it in CARDS }.distinct() else emptyList()
+                    if (type == "stack" && cards.size < 2) {
+                        problems += "$where.cards: needs at least two of ${CARDS.joinToString()}"
+                        continue
+                    }
+                    if (type == "countdown") o.str("format")?.let {
+                        if (!DATE.matches(it)) {
+                            problems += "$where.format: \"$it\" is not a date like 2027-03-31"
+                            o.remove("format")
+                        }
+                    }
                     var item = Item(
                         type = type,
                         x = o.optInt("x"), y = o.optInt("y"),
@@ -228,7 +250,7 @@ data class Layout(
                         radius = o.optInt("radius", 16).coerceIn(0, 200),
                         size = if (o.has("size")) o.optInt("size", 16).coerceIn(8, 200) else null,
                         align = choice(o, "align", setOf("left", "center", "right"), where) ?: "center",
-                        widget = widget, shortcut = shortcut,
+                        widget = widget, shortcut = shortcut, cards = cards,
                     )
                     if (!page.fits(item)) {
                         val hit = page.items.firstOrNull { it.overlaps(item) }
@@ -251,9 +273,9 @@ data class Layout(
             for (k in GESTURES) {
                 val v = g.str(k) ?: continue
                 when {
-                    v == "drawer" || v == "search" || v == "ask" || v == "notifications" || v == "none" -> gestures[k] = v
+                    v == "drawer" || v == "search" || v == "ask" || v == "notifications" || v == "lock" || v == "none" -> gestures[k] = v
                     v.startsWith("app:") -> app(v.removePrefix("app:"), "gestures.$k")?.let { gestures[k] = "app:$it" }
-                    else -> problems += "gestures.$k: \"$v\" is not drawer, search, ask, notifications, none or app:<id>"
+                    else -> problems += "gestures.$k: \"$v\" is not drawer, search, ask, notifications, lock, none or app:<id>"
                 }
             }
             return Parsed(Layout(theme, pages, dock.take(7), gestures), problems)

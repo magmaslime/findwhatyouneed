@@ -72,6 +72,15 @@ object Preset {
         return new
     }
 
+    /** Turns the plain weather and rings tiles into stacks and adds a page of new widgets. */
+    fun today(l: Layout): Layout {
+        val stacks = mapOf("weather" to listOf("weather", "calendar", "countdown"), "rings" to listOf("rings", "screentime", "breathe"))
+        val pages = l.pages.map { p -> p.copy(items = p.items.map { i -> stacks[i.type]?.let { i.copy(type = "stack", cards = it) } ?: i }) }
+        val page = Page(4, 6, listOf(Item("brief", 0, 0, 4, 2), Item("controls", 0, 2, 4, 1), Item("photo", 0, 3, 2, 2), Item("screentime", 2, 3, 2, 2)))
+        val had = pages.any { p -> p.items.any { it.type == "brief" } }
+        return l.copy(pages = if (had || pages.size >= Edit.PAGES) pages else pages + page)
+    }
+
     /** Gives a screen from before suggestions existed a row of them, if the first page has room. */
     fun upgrade(l: Layout, apps: Set<String>): Layout {
         val old = "app.revanced.manager.flutter"

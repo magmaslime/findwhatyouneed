@@ -33,6 +33,24 @@ class Usage(private val context: Context, private val store: Store) {
         return rank(seen.ifEmpty { store.opens() }, now, TimeZone.getDefault().getOffset(now))
     }
 
+    /** Milliseconds each app has been in front since midnight. */
+    fun today(now: Long): Map<String, Long> = try {
+        val start = java.util.Calendar.getInstance().apply {
+            timeInMillis = now
+            for (f in listOf(java.util.Calendar.HOUR_OF_DAY, java.util.Calendar.MINUTE, java.util.Calendar.SECOND, java.util.Calendar.MILLISECOND)) set(f, 0)
+        }.timeInMillis
+        val found = mutableListOf<Triple<Int, String, Long>>()
+        val events = context.getSystemService(UsageStatsManager::class.java).queryEvents(start, now)
+        val e = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(e)
+            found += Triple(e.eventType, e.packageName.orEmpty(), e.timeStamp)
+        }
+        spent(found, now) - context.packageName
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
     private fun events(now: Long): List<Opened> = try {
         val found = mutableListOf<Opened>()
         val events = context.getSystemService(UsageStatsManager::class.java).queryEvents(now - 10 * DAY, now)
@@ -54,6 +72,24 @@ class Usage(private val context: Context, private val store: Store) {
     companion object {
         private const val HOUR = 3_600_000L
         private const val DAY = 24 * HOUR
+
+        /** Adds up time in front from (event type, app, time). 1 is an app opening, 2 closing, 16 the screen going off. */
+        fun spent(events: List<Triple<Int, String, Long>>, now: Long): Map<String, Long> {
+            val total = HashMap<String, Long>()
+            var front: String? = null
+            var since = 0L
+            fun close(at: Long) {
+                front?.let { total[it] = (total[it] ?: 0) + (at - since).coerceAtLeast(0) }
+                front = null
+            }
+            for ((type, app, at) in events) when (type) {
+                1 -> { close(at); front = app; since = at }
+                2 -> if (app == front) close(at)
+                16 -> close(at)
+            }
+            close(now)
+            return total
+        }
 
         fun rank(opens: List<Opened>, now: Long, zone: Int = 0): List<String> {
             fun hour(t: Long) = ((t + zone) % DAY) / HOUR.toDouble()

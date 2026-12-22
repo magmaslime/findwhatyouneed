@@ -91,7 +91,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     private var showing: Overlay? = null
     private var overlayDepth = 0f
 
-    private lateinit var usage: Usage
+    override lateinit var usage: Usage
     private lateinit var widgets: HostedWidgets
 
     /** Apps in the order they are likely to be wanted now. */
@@ -134,10 +134,11 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
 
         if (store.design < DESIGN) {
-            store.design = DESIGN
             val old = if (store.upgraded) screen else Preset.upgrade(screen, apps.ids)
+            val calm = if (store.design >= 1) old else Preset.calm(old, apps.ids, apps.phone()) ?: old
             store.upgraded = true
-            val new = Preset.calm(old, apps.ids, apps.phone()) ?: old
+            store.design = DESIGN
+            val new = Preset.today(calm)
             if (new != screen) {
                 store.save(new, undoable = screen)
                 screen = new
@@ -262,6 +263,90 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     override fun player(pkg: String) {
         apps[pkg]?.let { launch(it, null) }
+    }
+
+    /** The photo widget a picture is being picked for. */
+    private var choosing: Item? = null
+
+    private fun replace(old: Item, new: Item) {
+        val p = screen.pages.indexOfFirst { p -> old in p.items }
+        if (p < 0) return
+        apply(screen.copy(pages = screen.pages.mapIndexed { i, page ->
+            if (i != p) page else page.copy(items = page.items.toMutableList().also { it[it.indexOf(old)] = new })
+        }))
+    }
+
+    override fun touched(item: Item) {
+        when (item.type) {
+            "photo" -> {
+                choosing = item
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PHOTO_REQUEST)
+                } catch (_: Exception) {
+                    toast("There's no app to pick a photo with")
+                }
+            }
+            "countdown" -> chooseDate(item)
+            "screentime" -> if (!usage.hasAccess()) allow("Turn on Prompt Launcher in the list that opens.", Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            "brief" -> if (checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), CALENDAR_REQUEST)
+            } else startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}")))
+        }
+    }
+
+    override fun onRequestPermissionsResult(request: Int, names: Array<String>, results: IntArray) {
+        if (request != CALENDAR_REQUEST || results.isEmpty()) return
+        if (results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) render()
+        // Android stops asking after two refusals.
+        else if (!shouldShowRequestPermissionRationale(names[0])) toast("You can allow the calendar in App info, under Permissions")
+    }
+
+    override fun control(what: String) {
+        when (what) {
+            "internet" -> startSafely(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS))
+            "sound" -> getSystemService(android.media.AudioManager::class.java)
+                .adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_SAME, android.media.AudioManager.FLAG_SHOW_UI)
+            "timer" -> startSafely(Intent(android.provider.AlarmClock.ACTION_SHOW_TIMERS))
+        }
+    }
+
+    private fun chooseDate(item: Item) {
+        if (screen.pages.none { item in it.items }) return
+        val field = EditText(this).apply { hint = "Name, like Holiday"; setText(item.text.orEmpty()); isSingleLine = true }
+        val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(field) }
+        AlertDialog.Builder(this).setTitle("Count down to").setView(box)
+            .setPositiveButton("Choose date") { _, _ ->
+                val now = java.util.Calendar.getInstance()
+                android.app.DatePickerDialog(this, { _, y, m, d ->
+                    replace(item, item.copy(text = field.text.toString().trim().ifEmpty { "The day" }, format = "%04d-%02d-%02d".format(java.util.Locale.US, y, m + 1, d)))
+                }, now.get(java.util.Calendar.YEAR), now.get(java.util.Calendar.MONTH), now.get(java.util.Calendar.DAY_OF_MONTH)).show()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun editStack(item: Item) {
+        val names = mapOf("weather" to "Weather", "calendar" to "Calendar", "analog" to "Clock", "rings" to "Rings", "screentime" to "Screen time", "breathe" to "Breathe", "countdown" to "New Year countdown", "brief" to "Brief")
+        val on = Layout.CARDS.map { it in item.cards }.toBooleanArray()
+        AlertDialog.Builder(this).setTitle("Widgets in this stack")
+            .setMultiChoiceItems(Layout.CARDS.map { names[it] }.toTypedArray(), on) { _, i, yes -> on[i] = yes }
+            .setPositiveButton("Save") { _, _ ->
+                val chosen = Layout.CARDS.filterIndexed { i, _ -> on[i] }
+                val cards = item.cards.filter { it in chosen } + chosen.filter { it !in item.cards }
+                if (cards.size < 2) toast("A stack needs at least two") else replace(item, item.copy(cards = cards))
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    /** Grows or shrinks a folder where it is, or moves it to where the new size fits. */
+    private fun sizeFolder(at: Place.Cell, side: Int) {
+        val item = screen.pages[at.page].items[at.index].copy(w = side, h = side)
+        val new = Edit.resize(screen, at, side, side)
+            ?: Edit.add(screen.copy(pages = screen.pages.mapIndexed { i, p -> if (i != at.page) p else p.copy(items = p.items.filterIndexed { j, _ -> j != at.index }) }), item, at.page)
+        if (new == null) toast("There isn't room") else {
+            apply(new)
+            new.pages.indexOfFirst { p -> p.items.any { it.type == "folder" && it.apps == item.apps } }.let { if (it >= 0 && it != page) goTo(it) }
+        }
     }
 
     override fun weather() {
@@ -392,7 +477,8 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private fun Item.identity() = when (type) {
         "app" -> "app:$app"
-        "folder", "text" -> "$type:$text"
+        "folder", "text", "photo", "countdown" -> "$type:$text"
+        "stack" -> "stack:$cards"
         "widget" -> "widget:$widget"
         "shortcut" -> "shortcut:$shortcut"
         else -> type
@@ -687,6 +773,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             "search" -> openDrawer(true)
             "ask" -> showAsk()
             "notifications" -> pullDown()
+            "lock" -> if (!Locker.lock()) allow("To lock with a gesture, open Installed apps in the list that comes up and turn on Prompt Launcher. It can only turn the screen off; it can’t see what’s on it.", Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             "none" -> Unit
             else -> apps[a.removePrefix("app:")]?.let { launch(it, null) }
         }
@@ -851,6 +938,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         /** True over a list inside another app's widget, which then gets the finger to itself. */
         private fun scrolls(x: Float, y: Float): Boolean {
             val h = hit(x, y) ?: return false
+            if (h.item.type == "stack") return true
             if (h.item.type != "widget") return false
             fun look(v: View): Boolean = v.inWindow().contains(x, y) &&
                 (v.canScrollVertically(1) || v.canScrollVertically(-1) || (v is ViewGroup && (0 until v.childCount).any { look(v.getChildAt(it)) }))
@@ -964,6 +1052,13 @@ class HomeActivity : Activity(), Blocks.Actions {
                 }
             }
         }
+        if (from is Place.Cell && h.item.type == "folder") {
+            val big = h.item.w >= 2 && h.item.h >= 2
+            list += Choice(if (big) "Small Folder" else "Big Folder", if (big) R.drawable.ic_apps else R.drawable.ic_widgets) { sizeFolder(from, if (big) 1 else 2) }
+        }
+        if (from is Place.Cell && h.item.type == "stack") list += Choice("Edit Stack", R.drawable.ic_edit) { editStack(h.item) }
+        if (from is Place.Cell && h.item.type == "photo") list += Choice("Choose Photo", R.drawable.ic_edit) { touched(h.item) }
+        if (from is Place.Cell && h.item.type == "countdown") list += Choice("Change Date", R.drawable.ic_edit) { touched(h.item) }
         if (from is Place.Cell && app == null && h.item.type != "folder" && h.item.type != "shortcut") {
             fun size(name: String, icon: Int, dw: Int, dh: Int) {
                 val now = screen.pages[from.page].items[from.index]
@@ -1089,6 +1184,12 @@ class HomeActivity : Activity(), Blocks.Actions {
         row(block("Big clock", Item("hero", 0, 0, 4, 2), 170))
         row(block("Now playing", Item("music", 0, 0, 4, 1), 108))
         row(block("Weather", Item("weather", 0, 0, 2, 2), 150), block("Rings", Item("rings", 0, 0, 2, 2), 150))
+        val stack = Item("stack", 0, 0, 2, 2, cards = listOf("weather", "calendar", "rings", "screentime"))
+        row(block("Stack: swipe up and down", stack, 150), block("Photo", Item("photo", 0, 0, 2, 2), 150))
+        row(block("Brief", Item("brief", 0, 0, 4, 2), 170))
+        row(block("Controls", Item("controls", 0, 0, 4, 1), 108))
+        row(block("Screen time", Item("screentime", 0, 0, 2, 2), 150), block("Countdown", Item("countdown", 0, 0, 2, 2), 150))
+        row(block("Breathe", Item("breathe", 0, 0, 2, 2), 150), View(this))
         row(block("Calendar", Item("calendar", 0, 0, 2, 2), 150), block("Clock", Item("analog", 0, 0, 2, 2), 150))
         row(block("Time", Item("clock", 0, 0, 4, 1), 84), block("Date", Item("date", 0, 0, 4, 1), 84))
         row(block("Battery", Item("battery", 0, 0, 2, 1), 84), card("Text", look.build(Item("text", 0, 0, 4, 1, text = "Abc")), 84) { askText() })
@@ -1558,10 +1659,19 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun inset(panel: View) = panel.setPadding(insets.left, insets.top, insets.right, insets.bottom)
 
     /** The drawer is built once and then only slides, so opening it never waits. */
+    /** What the line under the search box does: copies a sum's answer, or searches the web. */
+    private fun answer(q: String) {
+        val sum = Calc.solve(q.trim()) ?: return searchWeb(q)
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Answer", sum))
+        toast("Copied $sum")
+    }
+
     private fun buildDrawer() {
         if (drawer != null) return
         val visible = apps.all.filter { it.id !in store.hidden }
         var shown = visible
+        var kind: String? = null
+        val kinds = visible.associate { it.id to Categories.of(it.id, it.label, try { it.info.applicationInfo.category } catch (_: Exception) { -1 }) }
         val grid = appGrid({ shown }) { Place.New }
         val web = TextView(this).apply {
             textSize = 15f
@@ -1570,10 +1680,11 @@ class HomeActivity : Activity(), Blocks.Actions {
             setTextColor(0xE6FFFFFF.toInt())
             setPadding(dp(22), dp(6), dp(22), dp(12))
             visibility = View.GONE
-            setOnClickListener { searchWeb(drawerField?.text.toString()) }
+            setOnClickListener { answer(drawerField?.text.toString()) }
         }
+        val chips = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipToPadding = false; setPadding(dp(16), 0, dp(16), dp(8)) }
         val field = EditText(this).apply {
-            hint = "Search apps"
+            hint = "Search apps or type a sum"
             setTextColor(Color.WHITE)
             setHintTextColor(0x99FFFFFF.toInt())
             background = GradientDrawable().apply { setColor(0x26FFFFFF); cornerRadius = dp(14).toFloat() }
@@ -1592,22 +1703,46 @@ class HomeActivity : Activity(), Blocks.Actions {
                     val q = s.toString().trim()
                     val often = ranked.withIndex().associate { it.value to it.index }
                     // Names that start with the search come first, then words that do; the most used win ties.
-                    shown = if (q.isEmpty()) visible else visible.filter { it.label.contains(q, true) }.sortedWith(
+                    shown = if (q.isEmpty()) visible.filter { kind == null || kinds[it.id] == kind } else visible.filter { it.label.contains(q, true) }.sortedWith(
                         compareBy({ if (it.label.startsWith(q, true)) 0 else if (it.label.contains(" $q", true)) 1 else 2 }, { often[it.id] ?: Int.MAX_VALUE }),
                     )
-                    drawerTop?.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
-                    scrubber?.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
+                    drawerTop?.visibility = if (q.isEmpty() && kind == null) View.VISIBLE else View.GONE
+                    scrubber?.visibility = if (q.isEmpty() && kind == null) View.VISIBLE else View.GONE
                     web.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
-                    web.text = "Search the web for “$q”"
+                    chips.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
+                    web.text = Calc.solve(q)?.let { "= $it   ·   tap to copy" } ?: "Search the web for “$q”"
                     (grid.adapter as BaseAdapter).notifyDataSetChanged()
                 }
             })
             setOnEditorActionListener { _, _, _ ->
-                shown.firstOrNull()?.let { launch(it, null) } ?: searchWeb(text.toString())
+                shown.firstOrNull()?.let { launch(it, null) } ?: answer(text.toString())
                 true
             }
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val row = LinearLayout(this)
+        fun fillChips() {
+            row.removeAllViews()
+            for (k in listOf(null) + Categories.ORDER.filter { it in kinds.values }) row.addView(TextView(this).apply {
+                text = k ?: "All"
+                textSize = 14f
+                val on = k == kind
+                setTextColor(if (on) 0xFF121216.toInt() else Color.WHITE)
+                background = GradientDrawable().apply { setColor(if (on) Color.WHITE else 0x26FFFFFF); cornerRadius = dp(17).toFloat() }
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                setOnClickListener {
+                    kind = k
+                    shown = visible.filter { k == null || kinds[it.id] == k }
+                    top.visibility = if (k == null) View.VISIBLE else View.GONE
+                    scrubber?.visibility = top.visibility
+                    (grid.adapter as BaseAdapter).notifyDataSetChanged()
+                    grid.setSelection(0)
+                    fillChips()
+                }
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginEnd = dp(8) })
+        }
+        fillChips()
+        chips.addView(row)
         val letters = Scrubber(this) { l -> grid.setSelection(visible.indexOfFirst { Scrubber.letter(it.label) == l }.coerceAtLeast(0)) }
         letters.letters = visible.map { Scrubber.letter(it.label) }.distinct()
         val panel = LinearLayout(this).apply {
@@ -1618,6 +1753,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             visibility = View.INVISIBLE
             addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(16), dp(12), dp(16), dp(10)) })
             addView(top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(8), 0, dp(8), 0) })
+            addView(chips, 1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(web, 1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(LinearLayout(context).apply {
                 addView(grid, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
@@ -1861,6 +1997,11 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.link("Icon shape", shapes.first { it.first == t.iconShape }.second) { choose("Icon shape", shapes, t.iconShape) { theme(t.copy(iconShape = it)) } }
             val inks = listOf("auto" to "Suit the wallpaper", "#FFFFFF" to "White", "#1C1C1E" to "Black")
             rows.link("Text colour", inks.firstOrNull { it.first == t.text }?.second ?: t.text) { choose("Text colour", inks, t.text) { theme(t.copy(text = it)) } }
+            val paints = listOf("" to "Normal", "grey" to "Grey", "#FF6EA8FF" to "Blue", "#FFFF8FB8" to "Pink", "#FF7FE0A2" to "Green", "#FFFFB860" to "Orange", "#FFC3A0FF" to "Purple")
+            val paint = t.tint ?: if (t.grayscale) "grey" else ""
+            rows.link("Icon colour", paints.firstOrNull { it.first == paint }?.second ?: paint) {
+                choose("Icon colour", paints, paint) { theme(t.copy(grayscale = it == "grey", tint = it.takeIf { c -> c.startsWith("#") })) }
+            }
             val packs = listOf("" to "None") + IconPack.installed(this)
             rows.link("Icon pack", packs.firstOrNull { it.first == store.iconPack }?.second ?: "None") {
                 if (packs.size == 1) toast("No icon pack is installed. You can get them from the Play Store.") else choose("Icon pack", packs, store.iconPack) {
@@ -1889,7 +2030,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             }
 
             rows.section("Gestures")
-            val does = listOf("drawer" to "All apps", "search" to "Search", "notifications" to "Notifications", "ask" to "Ask Claude", "none" to "Nothing")
+            val does = listOf("drawer" to "All apps", "search" to "Search", "notifications" to "Notifications", "lock" to "Lock the screen", "ask" to "Ask Claude", "none" to "Nothing")
             for ((key, name) in listOf("swipeUp" to "Swipe up", "swipeDown" to "Swipe down", "doubleTap" to "Double tap")) {
                 val now = screen.gestures[key] ?: "none"
                 rows.link(name, does.firstOrNull { it.first == now }?.second ?: apps[now.removePrefix("app:")]?.label.orEmpty()) {
@@ -1902,7 +2043,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.link("Claude", if (store.apiKey.isEmpty()) "No key" else "On") { claudeSettings() }
             rows.link("Start over", note = "Brings back the iPhone-style screen. Undo reverses it.", danger = true) {
                 val fresh = Preset.build(apps.names, apps.favourites())
-                change(Preset.calm(fresh, apps.ids, apps.phone()) ?: fresh)
+                change(Preset.today(Preset.calm(fresh, apps.ids, apps.phone()) ?: fresh))
             }
         }
         fill()
@@ -2011,6 +2152,14 @@ class HomeActivity : Activity(), Blocks.Actions {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         if (widgets.result(request, result)) return
+        if (request == PHOTO_REQUEST) {
+            val uri = data?.data ?: return
+            val at = choosing ?: return
+            choosing = null
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) { }
+            replace(at, at.copy(text = uri.toString()))
+            return
+        }
         if (request == HOME_REQUEST && !isDefault()) openHomeSettings()
     }
 
@@ -2024,6 +2173,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         const val HOME_REQUEST = 1
 
         /** Raise to give existing phones a redesign made from what is on their screen. */
-        const val DESIGN = 1
+        const val DESIGN = 2
+        const val PHOTO_REQUEST = 71
+        const val CALENDAR_REQUEST = 72
     }
 }

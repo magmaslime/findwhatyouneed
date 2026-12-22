@@ -40,6 +40,11 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         fun widget(id: Int): View
         fun shortcut(item: Item)
         fun weather()
+        val usage: Usage
+
+        /** A tap on a widget that does something of its own. */
+        fun touched(item: Item)
+        fun control(what: String)
         fun player(pkg: String)
     }
 
@@ -54,6 +59,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         else -> Typeface.create("sans-serif", Typeface.NORMAL)
     }
 
+    private val filter = theme.tint?.let { tinted(Color.parseColor(it)) } ?: if (theme.grayscale) GREY else null
     private val rows = mutableListOf<() -> Unit>()
 
     /** Fills suggestion rows again. */
@@ -69,6 +75,15 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "music" -> MusicCard(context, editing) { actions.player(it) }
             "weather" -> WeatherTile(context).let { tile(it, "Weather", item, emptyList()).tap { actions.weather() } }
             "rings" -> tile(RingsTile(context), "Battery", item, emptyList())
+            "stack" -> StackView(
+                context, item.cards.map { build(Item(it, 0, 0, item.w, item.h)).apply { setPadding(0, 0, 0, 0) } }, (stacks["${item.cards}"] ?: 0).coerceIn(item.cards.indices), Color.parseColor(theme.text),
+            ) { stacks["${item.cards}"] = it }
+            "brief" -> BriefCard(context).tap { actions.touched(item) }
+            "screentime" -> tile(ScreenTimeTile(context, actions.usage) { apps[it]?.label }, "Screen time", item, emptyList()).tap { actions.touched(item) }
+            "breathe" -> tile(BreatheTile(context), "Breathe", item, emptyList())
+            "countdown" -> tile(CountdownTile(context, item.text, item.format), "Countdown", item, emptyList()).tap { actions.touched(item) }
+            "photo" -> PhotoTile(context, item.text).let { if (item.w == item.h) tile(it, "Photo", item, emptyList()) else it }.tap { actions.touched(item) }
+            "controls" -> ControlsBar(context) { actions.control(it) }
             "widget" -> actions.widget(item.widget ?: 0)
             "shortcut" -> apps[item.app.orEmpty()]?.let { shortcut(it, item) } ?: View(context)
             "list" -> list(item)
@@ -190,7 +205,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
 
     private fun icon(app: App) = ImageView(context).apply {
         setImageBitmap(apps.icon(app, theme.iconShape))
-        if (theme.grayscale) colorFilter = GREY
+        colorFilter = filter
     }
 
     private fun name(words: String, item: Item?, sp: Int) = TextView(context).apply {
@@ -232,7 +247,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
 
     private fun shortcut(app: App, item: Item): View {
         val picture = apps.shortcutIcon(item.app!!, item.shortcut!!, theme.iconShape)
-        val image = if (picture == null) icon(app) else ImageView(context).apply { setImageBitmap(picture); if (theme.grayscale) colorFilter = GREY }
+        val image = if (picture == null) icon(app) else ImageView(context).apply { setImageBitmap(picture); colorFilter = filter }
         return appView(app, item, own = image) { actions.shortcut(item) }
     }
 
@@ -309,7 +324,21 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         }
     }
 
+    private fun cluster(rest: List<App>) = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(6), dp(6), dp(6), dp(6))
+        repeat(2) { r ->
+            addView(LinearLayout(context).apply {
+                repeat(2) { c ->
+                    val v = rest.getOrNull(r * 2 + c)?.let { icon(it).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) } } ?: View(context)
+                    addView(v, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+    }
+
     private fun folder(item: Item): View {
+        val big = item.w >= 2 && item.h >= 2
         val inside = item.apps.mapNotNull { apps[it] }
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -322,18 +351,35 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                     cornerRadius = dp(16).toFloat()
                 }
                 setPadding(dp(7), dp(7), dp(7), dp(7))
-                val across = if (inside.size > 4) 3 else 2
+                val across = if (big || inside.size > 4) 3 else 2
+                if (big) (background as GradientDrawable).cornerRadius = dp(26).toFloat()
                 repeat(across) { row ->
                     addView(LinearLayout(context).apply {
                         repeat(across) { col ->
-                            val a = inside.getOrNull(row * across + col)
-                            val cell = a?.let { icon(it).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) } } ?: View(context)
+                            val at = row * across + col
+                            val a = inside.getOrNull(at)
+                            val cell = when {
+                                a == null -> View(context)
+                                // The last place shows the rest, and opens the whole folder.
+                                big && at == 8 && inside.size > 9 -> cluster(inside.drop(8))
+                                big -> FrameLayout(context).apply {
+                                    setPadding(dp(5), dp(5), dp(5), dp(5))
+                                    clipToPadding = false
+                                    val i = icon(a)
+                                    Badges.attach(i, listOf(a.component.packageName))
+                                    contentDescription = a.label
+                                    addView(i, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                                    tap { actions.open(a, i) }
+                                }
+                                else -> icon(a).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) }
+                            }
                             addView(cell, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
                         }
                     }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
                 }
             }
-            val side = dp((58 * theme.iconSize).toInt()) * minOf(item.w, item.h)
+            val side = if (big) Int.MAX_VALUE else dp((58 * theme.iconSize).toInt()) * minOf(item.w, item.h)
+            if (big) setPadding(dp(8), dp(4), dp(8), dp(4))
             addView(capped(grid, side, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             if (theme.labels) addView(
                 name(item.text ?: "Folder", item, 11).also { it.gravity = Gravity.CENTER },
@@ -341,7 +387,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             )
             clipChildren = false
             clipToPadding = false
-            Badges.attach(grid, inside.map { it.component.packageName }.distinct())
+            if (!big) Badges.attach(grid, inside.map { it.component.packageName }.distinct())
             tag = grid
             tap { actions.openFolder(item, grid) }
         }
@@ -375,5 +421,14 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         val CLOCKS = listOf("com.sec.android.app.clockpackage", "com.google.android.deskclock")
         val PILLS = setOf("ask", "search", "drawer")
         val GREY = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+
+        /** The card each stack was left on. */
+        val stacks = HashMap<String, Int>()
+
+        /** Brightness stays, colour becomes [c]. */
+        fun tinted(c: Int): ColorMatrixColorFilter {
+            fun row(v: Int) = (v / 255f).let { floatArrayOf(0.3f * it, 0.59f * it, 0.11f * it, 0f, 0f) }
+            return ColorMatrixColorFilter(row(Color.red(c)) + row(Color.green(c)) + row(Color.blue(c)) + floatArrayOf(0f, 0f, 0f, 1f, 0f))
+        }
     }
 }
