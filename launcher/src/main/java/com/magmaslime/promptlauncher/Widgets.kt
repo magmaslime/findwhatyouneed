@@ -4,8 +4,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.BatteryManager
 import android.view.View
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -106,5 +110,176 @@ class ClockTile(context: Context) : Tile(context, 1000) {
         hand(min / 60, 0.82f, 0f, 0.022f, Color.BLACK)
         hand(sec / 60f, 0.88f, 0.18f, 0.008f, 0xFFFF9500.toInt())
         canvas.drawCircle(c, c, s * 0.018f, paint)
+    }
+}
+
+/** The time as poster lettering: hours solid, minutes in outline, with the date and weather around it. */
+@SuppressLint("ViewConstructor")
+class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) {
+    private val heavy = Typeface.create("sans-serif-black", Typeface.NORMAL)
+    private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+    init {
+        Weather.attach(this)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val now = Date()
+        val hours = SimpleDateFormat(if (android.text.format.DateFormat.is24HourFormat(context)) "HH" else "h", Locale.getDefault()).format(now)
+        val minutes = SimpleDateFormat("mm", Locale.getDefault()).format(now)
+        val date = SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM"), Locale.getDefault()).format(now)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        paint.color = ink
+        paint.style = Paint.Style.FILL
+        paint.textAlign = Paint.Align.LEFT
+
+        // Sized by the widest digits, so the lettering doesn't jump from minute to minute.
+        paint.typeface = heavy
+        paint.letterSpacing = -0.04f
+        paint.textSize = 100f
+        val size = minOf(100 * w * 0.94f / paint.measureText("00 00"), h * 0.74f)
+        paint.textSize = size
+        val tall = size * 0.71f
+        val left = w * 0.03f
+        val small = (h * 0.095f).coerceAtMost(w * 0.06f)
+        val base = (h + tall) / 2
+        canvas.drawText(hours, left, base, paint)
+        val next = left + paint.measureText(hours) + size * 0.13f
+        paint.style = Paint.Style.STROKE
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeWidth = size * 0.022f
+        canvas.drawText(minutes, next, base, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.letterSpacing = 0f
+        paint.typeface = medium
+        paint.textSize = small
+        canvas.drawText(date, left + size * 0.03f, base - tall - small * 0.9f, paint)
+        Weather.now?.let {
+            paint.alpha = 190
+            canvas.drawText("${it.degrees}°  ${it.words}", left + size * 0.03f, base + small * 1.75f, paint)
+        }
+        contentDescription = "$hours:$minutes, $date"
+    }
+}
+
+/** The sky over the chosen city. */
+@SuppressLint("ViewConstructor")
+class WeatherTile(context: Context) : Tile(context, 600_000) {
+    init {
+        Weather.attach(this)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val s = width.toFloat()
+        val n = Weather.now
+        val grey = n != null && n.code >= 3
+        val (top, bottom) = when {
+            n == null -> 0xFF3A3A3F.toInt() to 0xFF1C1C1E.toInt()
+            !n.day -> 0xFF0B1026.toInt() to 0xFF2B3466.toInt()
+            grey -> 0xFF5B6B7C.toInt() to 0xFF93A3B1.toInt()
+            else -> 0xFF2F80ED.toInt() to 0xFF7CC4FA.toInt()
+        }
+        paint.shader = LinearGradient(0f, 0f, 0f, s, top, bottom, Shader.TileMode.CLAMP)
+        card(canvas, Color.WHITE)
+        paint.shader = null
+        paint.color = Color.WHITE
+        fun text(words: String, size: Float, y: Float, face: String) {
+            paint.typeface = Typeface.create(face, Typeface.NORMAL)
+            paint.textSize = s * size
+            val w = paint.measureText(words)
+            if (w > s * 0.8f) paint.textSize *= s * 0.8f / w
+            canvas.drawText(words, s * 0.11f, s * y, paint)
+        }
+        text(n?.city ?: Weather.city(context).ifEmpty { "Weather" }, 0.095f, 0.2f, "sans-serif-medium")
+        text(if (n == null) "–" else "${n.degrees}°", 0.3f, 0.49f, "sans-serif-light")
+        if (n == null) {
+            text("Tap to choose a city", 0.08f, 0.87f, "sans-serif-medium")
+            return
+        }
+        text(n.words, 0.085f, 0.77f, "sans-serif-medium")
+        text("H ${n.high}°  L ${n.low}°", 0.085f, 0.88f, "sans-serif-medium")
+        sky(canvas, s, n)
+    }
+
+    private fun sky(canvas: Canvas, s: Float, n: Weather.Now) {
+        val x = s * 0.76f
+        val y = s * 0.4f
+        if (n.code <= 2) {
+            if (n.day) {
+                paint.color = 0xFFFFD60A.toInt()
+                canvas.drawCircle(x, y, s * 0.085f, paint)
+                paint.strokeWidth = s * 0.02f
+                paint.strokeCap = Paint.Cap.ROUND
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4
+                    canvas.drawLine(x + s * 0.12f * cos(a).toFloat(), y + s * 0.12f * sin(a).toFloat(), x + s * 0.15f * cos(a).toFloat(), y + s * 0.15f * sin(a).toFloat(), paint)
+                }
+            } else {
+                val moon = Path().apply { addCircle(x, y, s * 0.1f, Path.Direction.CW) }
+                moon.op(Path().apply { addCircle(x + s * 0.05f, y - s * 0.035f, s * 0.085f, Path.Direction.CW) }, Path.Op.DIFFERENCE)
+                paint.color = 0xFFFFF3C4.toInt()
+                canvas.drawPath(moon, paint)
+            }
+        }
+        if (n.code == 0) return
+        val low = if (n.code <= 2) s * 0.075f else 0f
+        paint.color = Color.WHITE
+        canvas.drawCircle(x - s * 0.07f, y + low, s * 0.055f, paint)
+        canvas.drawCircle(x + s * 0.005f, y + low - s * 0.03f, s * 0.075f, paint)
+        canvas.drawCircle(x + s * 0.08f, y + low + s * 0.005f, s * 0.05f, paint)
+        canvas.drawRoundRect(x - s * 0.125f, y + low, x + s * 0.13f, y + low + s * 0.055f, s * 0.03f, s * 0.03f, paint)
+        if (n.code < 51) return
+        val snow = n.words == "Snow"
+        paint.strokeWidth = s * 0.016f
+        paint.strokeCap = Paint.Cap.ROUND
+        for (i in -1..1) {
+            val dx = x + i * s * 0.07f
+            if (snow) canvas.drawCircle(dx, y + s * 0.11f, s * 0.013f, paint)
+            else canvas.drawLine(dx + s * 0.012f, y + s * 0.09f, dx - s * 0.012f, y + s * 0.14f, paint)
+        }
+    }
+}
+
+/** Three rings that fill up: battery, the day and the year. */
+@SuppressLint("ViewConstructor")
+class RingsTile(context: Context) : Tile(context, 60_000) {
+    override fun onDraw(canvas: Canvas) {
+        card(canvas, 0xFF1C1C1E.toInt())
+        val s = width.toFloat()
+        val battery = (context.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 0).coerceIn(0, 100)
+        val c = Calendar.getInstance()
+        val day = (c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)) / 1440f
+        val year = (c.get(Calendar.DAY_OF_YEAR) - 1 + day) / c.getActualMaximum(Calendar.DAY_OF_YEAR)
+        val rings = listOf(
+            Triple("Battery", battery / 100f, if (battery <= 20) 0xFFFF453A.toInt() else 0xFF30D158.toInt()),
+            Triple("Day", day, 0xFFFF9F0A.toInt()),
+            Triple("Year", year, 0xFF64D2FF.toInt()),
+        )
+        val x = s / 2
+        val y = s * 0.4f
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.textAlign = Paint.Align.CENTER
+        rings.forEachIndexed { i, (name, part, colour) ->
+            val r = s * (0.285f - 0.083f * i)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = s * 0.066f
+            paint.color = colour
+            paint.alpha = 50
+            canvas.drawCircle(x, y, r, paint)
+            paint.alpha = 255
+            canvas.drawArc(x - r, y - r, x + r, y + r, -90f, 360 * part.coerceIn(0.003f, 1f), false, paint)
+
+            paint.style = Paint.Style.FILL
+            val at = s * (0.21f + 0.29f * i)
+            paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            paint.textSize = s * 0.08f
+            canvas.drawText("${(part * 100).toInt()}%", at, s * 0.85f, paint)
+            paint.color = 0x99FFFFFF.toInt()
+            paint.textSize = s * 0.055f
+            canvas.drawText(name, at, s * 0.925f, paint)
+        }
+        contentDescription = rings.joinToString { "${it.first} ${(it.second * 100).toInt()}%" }
     }
 }

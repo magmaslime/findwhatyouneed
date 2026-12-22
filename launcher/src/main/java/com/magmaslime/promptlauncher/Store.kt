@@ -95,6 +95,11 @@ class Store(context: Context) {
         get() = prefs.getBoolean("upgraded", false)
         set(v) = prefs.edit().putBoolean("upgraded", v).apply()
 
+    /** The last redesign this phone was given. */
+    var design: Int
+        get() = prefs.getInt("design", 0)
+        set(v) = prefs.edit().putInt("design", v).apply()
+
     /** Widgets on the screen or that undo could bring back. */
     fun widgets(): Set<Int> = Regex("\"widget\":(\\d+)")
         .findAll(prefs.getString("layout", "") + prefs.getString("history", "")).map { it.groupValues[1].toInt() }.toSet()

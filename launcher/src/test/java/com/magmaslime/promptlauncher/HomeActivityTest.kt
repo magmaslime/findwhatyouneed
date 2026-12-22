@@ -82,10 +82,18 @@ class HomeActivityTest {
         app.sendStickyBroadcast(
             Intent(Intent.ACTION_BATTERY_CHANGED).putExtra(BatteryManager.EXTRA_LEVEL, 80).putExtra(BatteryManager.EXTRA_SCALE, 100),
         )
+        // Most tests move things about on a page full of apps.
+        store().save(Preset.build(names.associateBy { "app.${it.lowercase()}" }.toSortedMap(), emptyList()), null)
+        store().preset = Preset.VERSION
+        store().upgraded = true
+        store().design = 99
         launch()
     }
 
     private fun launch() {
+        // Never the real service from a test.
+        Weather.places = "http://127.0.0.1:1"
+        Weather.forecast = Weather.places
         controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
         home = controller.get()
         settle()
@@ -103,7 +111,7 @@ class HomeActivityTest {
         val folder = System.getenv("SCREENSHOTS") ?: return
         val b = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
-        c.drawColor(0xFF3D5A66.toInt()) // stands in for the wallpaper
+        c.drawColor(if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFC0C0C0.toInt()) // stands in for the wallpaper
         window.draw(c)
         File(folder, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -338,8 +346,8 @@ class HomeActivityTest {
         assertTrue(items().none { it.app == "app.chess" })
         press("Add")
         shot("5-gallery")
-        press("Add Battery")
-        assertEquals(1, items().count { it.type == "battery" })
+        press("Add Now playing")
+        assertEquals(1, items().count { it.type == "music" })
         press("Add")
         press("Add Apps")
         shot("5-picker")
@@ -524,13 +532,103 @@ class HomeActivityTest {
             service.addActivity(Process.myUserHandle(), info)
         }
         controller.destroy()
-        Store(app).preset = 0 // as after an update
+        // As the phone was before the update.
+        val old = Preset.build(ids.associateWith { it }, emptyList())
+            .copy(dock = listOf("com.facebook.orca", "io.github.aedev.flow", "jp.naver.line.android", "com.brave.browser", "com.anthropic.claude"))
+        store().save(old, null)
+        store().design = 0
+        shadowOf(app.getSystemService(android.os.BatteryManager::class.java)).setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY, 89)
+        weather("Tokyo", 61)
         launch()
+        assertEquals(listOf("com.samsung.android.dialer", "com.facebook.orca", "com.brave.browser"), saved().dock)
+        assertEquals(Edit.apps(old) - Edit.apps(saved()), emptySet<String>())
+        Badges.show(mapOf("com.facebook.orca" to 1, "com.brave.browser" to 2))
+        settle()
         shot("9-custom")
+        store().save(saved().let { it.copy(theme = it.theme.copy(text = "#1C1C1E")) }, null)
+        controller.destroy()
+        launch()
+        shot("9-custom-dark")
+        goRight()
+        settle()
+        settle()
+        shot("9-custom-2")
         val (x, y) = centre(described("Japan")!!)
         touch(x, y)
         settle()
         shot("9-custom-folder")
+    }
+
+    private fun goRight() = touch(window.width * 0.8f, window.height * 0.55f, window.width * 0.2f, window.height * 0.55f)
+
+    private fun weather(city: String, code: Int) = app.getSharedPreferences("launcher", 0).edit().putString("city", city)
+        .putString("weather", """{"city":"$city","current":{"temperature_2m":8.4,"weather_code":$code,"is_day":1},"daily":{"temperature_2m_max":[11.2],"temperature_2m_min":[2.6]}}""")
+        .putLong("weatherAt", System.currentTimeMillis()).commit()
+
+    private fun relaunchCalm() {
+        store().save(Preset.calm(store().layout()!!, names.map { "app.${it.lowercase()}" }.toSet(), "app.phone")!!, null)
+        controller.destroy()
+        launch()
+    }
+
+    @Test fun musicShowsUpWhilePlaying() {
+        relaunchCalm()
+        assertNull("nothing playing, so nothing to show", find { it is MusicCard })
+
+        val player = android.media.session.MediaController(app, android.media.session.MediaSession(app, "t").sessionToken)
+        val cover = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888).apply {
+            Canvas(this).drawPaint(android.graphics.Paint().apply {
+                shader = android.graphics.LinearGradient(0f, 0f, 300f, 300f, 0xFFFF2D88.toInt(), 0xFF5A2DFF.toInt(), android.graphics.Shader.TileMode.CLAMP)
+            })
+        }
+        shadowOf(player).apply {
+            setPackageName("app.music")
+            setMetadata(
+                android.media.MediaMetadata.Builder().putString("android.media.metadata.TITLE", "Midnight Walk Through Town").putString("android.media.metadata.ARTIST", "The Black Cats")
+                    .putLong("android.media.metadata.DURATION", 200_000).putBitmap("android.media.metadata.ALBUM_ART", cover).build(),
+            )
+            setPlaybackState(android.media.session.PlaybackState.Builder().setState(3, 80_000, 1f).build())
+        }
+        shadowOf(app.getSystemService(android.media.session.MediaSessionManager::class.java)).addController(player)
+        weather("Tokyo", 2)
+        controller.destroy()
+        launch()
+        val card = find { it is MusicCard }
+        assertNotNull("music did not show up", card)
+        shot("12-music")
+        val (x, y) = centre(card!!)
+        touch(window.width * 0.9f, y) // next track: must not crash
+        touch(x * 0.6f, y) // opens the player
+        assertEquals("app.music", store().opens().last().app)
+    }
+
+    @Test fun searchButtonTurnsIntoDots() {
+        relaunchCalm()
+        val dots = find { it is Dots }!!
+        assertEquals(0f, dots.alpha, 0f)
+        val t = SystemClock.uptimeMillis()
+        val y = window.height / 2f
+        for ((a, x) in listOf(0 to 0.8f, 2 to 0.7f, 2 to 0.4f)) window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, window.width * x, y, 0))
+        assertEquals(1f, dots.alpha, 0f)
+        window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), 1, window.width * 0.4f, y, 0))
+        repeat(5) { settle() }
+        assertEquals(0f, dots.alpha, 0.01f)
+    }
+
+    @Test fun readsWeather() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"results":[{"name":"Osaka","latitude":34.69,"longitude":135.5}]}"""))
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"current":{"temperature_2m":-0.6,"weather_code":71,"is_day":0},"daily":{"temperature_2m_max":[3.4],"temperature_2m_min":[-2.5]}}"""))
+        server.start()
+        val base = server.url("").toString().trimEnd('/')
+        Weather.places = base
+        Weather.forecast = base
+        val n = Weather.read(Weather.fetch("Osaka", false))!!
+        assertEquals("Osaka -1 3 Snow false", "${n.city} ${n.degrees} ${n.high} ${n.words} ${n.day}")
+        assertEquals("/v1/search?count=1&name=Osaka", server.takeRequest().path)
+        assertTrue(server.takeRequest().path!!.startsWith("/v1/forecast?latitude=34.69&longitude=135.5&"))
+        server.shutdown()
+        assertNull(Weather.read("nonsense"))
     }
 
     @Test fun swipeDownSearches() {

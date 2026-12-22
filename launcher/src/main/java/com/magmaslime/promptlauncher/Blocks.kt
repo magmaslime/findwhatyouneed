@@ -30,7 +30,7 @@ import android.widget.TextClock
 import android.widget.TextView
 
 /** Turns layout items into views. */
-class Blocks(private val context: Context, private val apps: Apps, private val theme: Theme, private val actions: Actions) {
+class Blocks(private val context: Context, private val apps: Apps, private val theme: Theme, private val actions: Actions, private val editing: Boolean = false) {
     interface Actions {
         fun open(app: App, from: View)
         fun openFolder(item: Item, from: View)
@@ -39,6 +39,8 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         fun suggested(count: Int): List<App>
         fun widget(id: Int): View
         fun shortcut(item: Item)
+        fun weather()
+        fun player(pkg: String)
     }
 
     private val density = context.resources.displayMetrics.density
@@ -63,6 +65,10 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "app" -> apps[item.app.orEmpty()]?.let { appView(it, item) } ?: View(context)
             "folder" -> folder(item)
             "suggestions" -> suggestions(item)
+            "hero" -> HeroClock(context, Color.parseColor(item.color ?: theme.text)).tap { v -> CLOCKS.firstNotNullOfOrNull { apps[it] }?.let { actions.open(it, v) } }
+            "music" -> MusicCard(context, editing) { actions.player(it) }
+            "weather" -> WeatherTile(context).let { tile(it, "Weather", item, emptyList()).tap { actions.weather() } }
+            "rings" -> tile(RingsTile(context), "Battery", item, emptyList())
             "widget" -> actions.widget(item.widget ?: 0)
             "shortcut" -> apps[item.app.orEmpty()]?.let { shortcut(it, item) } ?: View(context)
             "list" -> list(item)
@@ -81,6 +87,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             val gap = dp(if (item.type == "app") 0 else 4)
             setPadding(gap, gap, gap, gap)
             clipChildren = false
+            clipToPadding = false
             // Pills paint their own background.
             if (item.type !in PILLS) item.bg?.let { colour ->
                 content.background = GradientDrawable().apply {
@@ -211,6 +218,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 val scaled = if (item != null && (item.w > 1 || item.h > 1)) normal * minOf(item.w, item.h) else normal
                 val picture = own ?: icon(app).also { Badges.attach(it, listOf(app.component.packageName)) }
                 clipChildren = false
+                clipToPadding = false
                 tag = picture
                 addView(capped(picture, scaled, if (show == "both") dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
@@ -236,7 +244,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     private fun suggestions(item: Item) = AppRow(context).apply {
         contentDescription = "Suggestions"
         clipChildren = false
-        background = GradientDrawable().apply { setColor(0x26FFFFFF); cornerRadius = dp(26).toFloat() }
+        clipToPadding = false
         val fill = {
             val now = actions.suggested(item.w)
             if (now.map { it.id } != shown.map { it.first.id }) {
@@ -253,6 +261,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     fun docked(app: App, labels: Boolean = false) = FrameLayout(context).apply {
         val content = appView(app, null, labels)
         clipChildren = false
+        clipToPadding = false
         addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         tag = content.tag
     }
@@ -331,6 +340,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) },
             )
             clipChildren = false
+            clipToPadding = false
             Badges.attach(grid, inside.map { it.component.packageName }.distinct())
             tag = grid
             tap { actions.openFolder(item, grid) }

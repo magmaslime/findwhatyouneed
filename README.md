@@ -40,7 +40,8 @@ The `launcher/` folder holds a second app: an Android home screen that Claude re
 - **Move things:** hold an app and keep dragging. Drop it on another app to make a folder, on the dock to keep it there, or at the side of the screen to change page. Holding without moving shows a menu.
 - **Edit mode:** hold an empty spot. − removes, + adds apps, widgets and pages, and the arrow undoes, up to 30 steps.
 - **Suggestions:** a row of the apps you are likely to want now, by how often, how recently and at what time of day you use them. *Settings* → *Learn from all app use* counts apps opened from anywhere.
-- **Settings:** grid, icon size and shape, icon packs, notification badges, hidden apps and gestures.
+- **Widgets:** a poster clock, what's playing with controls, weather, rings for battery, day and year, and any widget from your other apps. Weather comes from [Open-Meteo](https://open-meteo.com), which is sent the city: the one your time zone is named after until you tap the tile to choose.
+- **Settings:** text colour, grid, icon size and shape, icon packs, notification badges, hidden apps and gestures.
 - **Default home screen:** tap *Set as home screen* at the top. If Android shows no question, its *Default home app* page opens; choose Prompt Launcher there.
 - **Motion:** pages, the app drawer and folders follow your finger and settle on springs, at the screen's highest refresh rate.
 - **Search:** swipe down or tap *Search*.

@@ -30,7 +30,7 @@ class LayoutTest {
                    {"type":"app","app":"b","x":0,"y":0,"w":1,"h":1},
                    {"type":"app","app":"nope","x":2,"y":0,"w":1,"h":1},
                    {"type":"clock","x":3,"y":3,"w":4,"h":1,"color":"red"},
-                   {"type":"weather","x":0,"y":0,"w":1,"h":1}""",
+                   {"type":"stocks","x":0,"y":0,"w":1,"h":1}""",
             ),
             known,
         )

@@ -50,6 +50,28 @@ object Preset {
         )
     }
 
+    /**
+     * A quiet first page: big clock, music when there is any, suggestions, and otherwise wallpaper.
+     * Everything else that was on [old] moves to the pages after it. Null if it doesn't all fit.
+     */
+    fun calm(old: Layout, apps: Set<String>, phone: String?): Layout? {
+        val dock = listOfNotNull(phone, "com.facebook.orca", "com.brave.browser").filter { it in apps }.distinct().ifEmpty { old.dock.take(4) }
+        val rest = old.pages.flatMap { p -> p.items.sortedWith(compareBy({ it.y }, { it.x })) }
+        val foldered = rest.flatMap { it.apps }.toSet()
+        val cells = old.dock.filter { it !in foldered }.map { Item("app", 0, 0, 1, 1, app = it) } + rest.filter { it.type in setOf("app", "folder", "widget", "shortcut") }
+        val first = listOf(Item("hero", 0, 0, 4, 2), Item("music", 0, 2, 4, 1), Item("suggestions", 0, 5, 4, 1))
+        val second = listOf(Item("weather", 0, 0, 2, 2), Item("rings", 2, 0, 2, 2))
+        var new = old.copy(
+            theme = old.theme.copy(background = "#00000000", background2 = null, text = "auto", labels = false),
+            pages = listOf(Page(4, 6, first), Page(4, 6, second)), dock = dock,
+        )
+        for (c in cells.distinctBy { listOf(it.type, it.app, it.apps, it.widget, it.shortcut) }) {
+            if (c.type == "app" && c.app in dock) continue
+            new = Edit.add(new, c.copy(w = minOf(c.w, 4), h = minOf(c.h, 6)), 1) ?: return null
+        }
+        return new
+    }
+
     /** Gives a screen from before suggestions existed a row of them, if the first page has room. */
     fun upgrade(l: Layout, apps: Set<String>): Layout {
         val old = "app.revanced.manager.flutter"

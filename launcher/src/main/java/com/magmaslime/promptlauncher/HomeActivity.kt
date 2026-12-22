@@ -132,9 +132,11 @@ class HomeActivity : Activity(), Blocks.Actions {
             Preset.build(apps.names, apps.favourites()).also { store.save(it, undoable = saved) }
         }
 
-        if (!store.upgraded) {
+        if (store.design < DESIGN) {
+            store.design = DESIGN
+            val old = if (store.upgraded) screen else Preset.upgrade(screen, apps.ids)
             store.upgraded = true
-            val new = Preset.upgrade(screen, apps.ids)
+            val new = Preset.calm(old, apps.ids, apps.phone()) ?: old
             if (new != screen) {
                 store.save(new, undoable = screen)
                 screen = new
@@ -180,7 +182,15 @@ class HomeActivity : Activity(), Blocks.Actions {
         // The resolution or the default home app may have been changed in Settings meanwhile.
         useFastestRefreshRate()
         val needed = !isDefault() && !bannerClosed
-        if (needed != (banner != null)) render()
+        val dark = lightWallpaper()
+        // Music needs the permission that badges use, which may have just been given.
+        val allowed = Badges.allowed(this)
+        if (needed != (banner != null) || dark != darkInk || allowed != couldListen) {
+            darkInk = dark
+            couldListen = allowed
+            render()
+        }
+        if (screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" } }) Weather.refresh(this)
     }
 
     override fun onStart() {
@@ -213,6 +223,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onDestroy() {
         apps.unwatch(appChanges)
         main.removeCallbacks(reload)
+        main.removeCallbacks(settled)
         listOfNotNull(scroll, drawerOpen, folderOpen, arrive, morph).forEach { it.stop() }
         super.onDestroy()
     }
@@ -240,12 +251,42 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
     }
 
-    private fun wanted() = (ranked + Preset.SUGGEST).distinct().filter { it !in store.hidden && it !in store.unsuggested }.mapNotNull { apps[it] }
+    private fun wanted() = (ranked + Preset.SUGGEST).distinct().filter { it !in store.hidden && it !in store.unsuggested && it !in apps.launchers }.mapNotNull { apps[it] }
 
     override fun suggested(count: Int): List<App> {
-        val seen = screen.dock.toSet() + screen.pages.flatMap { p -> p.items.mapNotNull { if (it.type == "app") it.app else null } }
+        // Apps on later pages still count: a suggestion saves the swipe.
+        val seen = screen.dock.toSet() + screen.pages[0].items.mapNotNull { if (it.type == "app") it.app else null }
         return wanted().filter { it.id !in seen }.take(count)
     }
+
+    override fun player(pkg: String) {
+        apps[pkg]?.let { launch(it, null) }
+    }
+
+    override fun weather() {
+        val field = EditText(this).apply { setText(Weather.city(context)); isSingleLine = true; selectAll() }
+        val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(field) }
+        AlertDialog.Builder(this).setTitle("Weather for which city?").setView(box)
+            .setMessage("Weather data by Open-Meteo.com. Only the city's name and position are sent.")
+            .setPositiveButton("Save") { _, _ -> field.text.toString().trim().let { if (it.isNotEmpty()) Weather.choose(this, it) } }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    /** Whether dark writing suits the wallpaper. */
+    private fun lightWallpaper(): Boolean {
+        if (Build.VERSION.SDK_INT < 27) return false
+        val c = try {
+            WallpaperManager.getInstance(this).getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        return c.primaryColor.luminance() > 0.35f
+    }
+
+    private var darkInk = false
+
+    /** The theme with an actual colour in place of "auto". */
+    private fun look(): Theme = screen.theme.let { if (it.text == "auto") it.copy(text = if (darkInk) "#1C1C1E" else "#FFFFFF") else it }
 
     override fun widget(id: Int) = widgets.view(id)
     override fun shortcut(item: Item) {
@@ -270,8 +311,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         val before = if (glide) positions() + dropped else emptyMap()
         morph?.stop()
         page = page.coerceIn(0, screen.pages.lastIndex)
-        val theme = screen.theme
-        blocks = Blocks(this, apps, theme, this)
+        val theme = look()
+        blocks = Blocks(this, apps, theme, this, editing)
         apps.preload(theme.iconShape)
 
         val top = Color.parseColor(theme.background)
@@ -302,19 +343,18 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
 
         dots = null
-        if (views.size > 1) home.addView(
-            Dots(this, views.size, Color.parseColor(theme.text)).also { dots = it }, LinearLayout.LayoutParams(MATCH_PARENT, dp(18)),
-        )
-        if (!editing && screen.pages.none { p -> p.items.any { it.type == "search" } }) {
-            home.addView(searchButton(), LinearLayout.LayoutParams(WRAP_CONTENT, dp(32)).also {
-                it.gravity = Gravity.CENTER_HORIZONTAL
-                it.setMargins(0, dp(4), 0, dp(8))
-            })
-        }
+        pill = null
+        val searchable = !editing && screen.pages.none { p -> p.items.any { it.type == "search" } }
+        if (views.size > 1 || searchable) home.addView(FrameLayout(this).apply {
+            if (views.size > 1) addView(Dots(context, views.size, Color.parseColor(theme.text)).also { dots = it }, FrameLayout.LayoutParams(MATCH_PARENT, dp(18), Gravity.CENTER))
+            if (searchable) addView(searchButton().also { pill = it }, FrameLayout.LayoutParams(WRAP_CONTENT, dp(32), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(44)))
+        if (pill != null) dots?.alpha = 0f
         if (editing) home.addView(editBar(), 0, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)))
         dock = LinearLayout(this).apply {
             setPadding(dp(8), dp(10), dp(8), dp(10))
             clipChildren = false
+            clipToPadding = false // badges hang over the top
             background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = dp(34).toFloat() }
         }
         dockItems = screen.dock.withIndex().mapNotNull { (i, id) -> apps[id]?.let { i to blocks.docked(it) } }
@@ -332,6 +372,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         hideSource()
         if (!scroll.running) scroll.snapTo(page.toFloat()) else placePages(scroll.value)
         if (glide) glideFrom(before)
+        placeHome()
     }
 
     /** The small capsule above the dock. */
@@ -410,12 +451,29 @@ class HomeActivity : Activity(), Blocks.Actions {
             v.visibility = if (abs(off) < 1f) View.VISIBLE else View.INVISIBLE
         }
         dots?.at = at
+        // As on an iPhone, the search button turns into page dots while pages move.
+        val d = dots
+        val p = pill
+        if (d != null && p != null && abs(at - page) > 0.02f) {
+            d.animate().cancel()
+            p.animate().cancel()
+            d.alpha = 1f
+            p.alpha = 0f
+            main.removeCallbacks(settled)
+            main.postDelayed(settled, 1100)
+        }
         val token = root.windowToken ?: return
         if (views.size > 1) try {
             WallpaperManager.getInstance(this).setWallpaperOffsets(token, (at / (views.size - 1)).coerceIn(0f, 1f), 0.5f)
         } catch (_: Exception) {
             // The wallpaper just stays still.
         }
+    }
+
+    private var pill: View? = null
+    private val settled = Runnable {
+        dots?.animate()?.alpha(0f)?.setDuration(250)?.start()
+        pill?.animate()?.alpha(1f)?.setDuration(250)?.start()
     }
 
     private fun goTo(to: Int, velocity: Float = 0f) {
@@ -433,6 +491,14 @@ class HomeActivity : Activity(), Blocks.Actions {
         home.scaleX = scale
         home.scaleY = scale
         home.alpha = ((1 - drawer * 1.15f) * (1 - 0.85f * folder) * (1 - 0.35f * menu) * (1 - 0.8f * arrive.value)).coerceIn(0f, 1f)
+        // Status bar icons go dark on a light wallpaper, unless something dark covers it.
+        val light = darkInk && screen.theme.text == "auto" && depth < 0.35f
+        val bars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        @Suppress("DEPRECATION")
+        window.decorView.let { v ->
+            val want = if (light) v.systemUiVisibility or bars else v.systemUiVisibility and bars.inv()
+            if (want != v.systemUiVisibility) v.systemUiVisibility = want
+        }
         if (Build.VERSION.SDK_INT >= 31) {
             val r = depth * dp(22)
             home.setRenderEffect(if (r < 1f) null else RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
@@ -939,7 +1005,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     /** Everything that can be added besides apps, shown as it will look. */
     private fun gallery() {
         lateinit var sheet: Sheet
-        val look = Blocks(this, apps, screen.theme.copy(text = "#FFFFFF", labels = false), this)
+        val look = Blocks(this, apps, screen.theme.copy(text = "#FFFFFF", labels = false), this, editing = true)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun card(name: String, shown: View, high: Int, action: () -> Unit) = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -980,6 +1046,9 @@ class HomeActivity : Activity(), Blocks.Actions {
             },
         )
         row(block("Suggestions", Item("suggestions", 0, 0, 4, 1), 104))
+        row(block("Big clock", Item("hero", 0, 0, 4, 2), 170))
+        row(block("Now playing", Item("music", 0, 0, 4, 1), 108))
+        row(block("Weather", Item("weather", 0, 0, 2, 2), 150), block("Rings", Item("rings", 0, 0, 2, 2), 150))
         row(block("Calendar", Item("calendar", 0, 0, 2, 2), 150), block("Clock", Item("analog", 0, 0, 2, 2), 150))
         row(block("Time", Item("clock", 0, 0, 4, 1), 84), block("Date", Item("date", 0, 0, 4, 1), 84))
         row(block("Battery", Item("battery", 0, 0, 2, 1), 84), card("Text", look.build(Item("text", 0, 0, 4, 1, text = "Abc")), 84) { askText() })
@@ -1150,7 +1219,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val v = views.getOrNull(page) ?: return null
         v.page.items.forEachIndexed { i, item ->
             val f = v.frame(i)
-            if (!f.inWindow().contains(x, y)) return@forEachIndexed
+            if (!f.inWindow().contains(x, y) || f.anchor.visibility != View.VISIBLE) return@forEachIndexed
             // A suggestion can be held, and dragged onto the screen, like any app.
             if (!editing) (f.anchor as? Blocks.AppRow)?.shown?.firstOrNull { it.second.inWindow().contains(x, y) }?.let { (app, view) ->
                 return Held(Place.New, Item("app", 0, 0, 1, 1, app = app.id), null, view.anchor, suggested = true)
@@ -1680,6 +1749,8 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.toggle("Names under icons", t.labels) { theme(t.copy(labels = !t.labels)) }
             val shapes = listOf("rounded" to "iPhone", "circle" to "Circle", "square" to "Square", "original" to "As made")
             rows.link("Icon shape", shapes.first { it.first == t.iconShape }.second) { choose("Icon shape", shapes, t.iconShape) { theme(t.copy(iconShape = it)) } }
+            val inks = listOf("auto" to "Suit the wallpaper", "#FFFFFF" to "White", "#1C1C1E" to "Black")
+            rows.link("Text colour", inks.firstOrNull { it.first == t.text }?.second ?: t.text) { choose("Text colour", inks, t.text) { theme(t.copy(text = it)) } }
             val packs = listOf("" to "None") + IconPack.installed(this)
             rows.link("Icon pack", packs.firstOrNull { it.first == store.iconPack }?.second ?: "None") {
                 if (packs.size == 1) toast("No icon pack is installed. You can get them from the Play Store.") else choose("Icon pack", packs, store.iconPack) {
@@ -1696,7 +1767,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.toggle("Learn from all app use", usage.hasAccess(), "Better suggestions. This is never sent anywhere.") {
                 allow("Turn on Prompt Launcher in the list that opens.", Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             }
-            rows.toggle("Notification badges", Badges.allowed(this), "Red numbers on icons. Only counts are read.") {
+            rows.toggle("Badges and music", Badges.allowed(this), "Red numbers on icons, and controls for what is playing. Nothing is sent anywhere.") {
                 allow("Turn on Prompt Launcher in the list that opens.", Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }
             if (store.unsuggested.isNotEmpty()) rows.link("Suggest everything again", "${store.unsuggested.size}") { store.unsuggested = emptySet(); blocks.refresh(); fill() }
@@ -1720,7 +1791,8 @@ class HomeActivity : Activity(), Blocks.Actions {
             if (!isDefault()) rows.link("Make this my home screen") { becomeDefault() }
             rows.link("Claude", if (store.apiKey.isEmpty()) "No key" else "On") { claudeSettings() }
             rows.link("Start over", note = "Brings back the iPhone-style screen. Undo reverses it.", danger = true) {
-                change(Preset.build(apps.names, apps.favourites()))
+                val fresh = Preset.build(apps.names, apps.favourites())
+                change(Preset.calm(fresh, apps.ids, apps.phone()) ?: fresh)
             }
         }
         fill()
@@ -1778,6 +1850,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     private var banner: View? = null
+    private var couldListen = false
     private var bannerClosed = false
 
     private fun homeBanner() = LinearLayout(this).apply {
@@ -1839,5 +1912,8 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private companion object {
         const val HOME_REQUEST = 1
+
+        /** Raise to give existing phones a redesign made from what is on their screen. */
+        const val DESIGN = 1
     }
 }

@@ -72,6 +72,17 @@ class Apps(private val context: Context) {
         byId = all.associateBy { it.id }
     }
 
+    /** Other home screen apps: installed, but never what someone at home is looking for. */
+    val launchers: Set<String> by lazy {
+        context.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+            .map { it.activityInfo.packageName }.toSet() - "com.android.settings"
+    }
+
+    /** The app that makes calls. */
+    fun phone(): String? = (listOf("com.samsung.android.dialer") + listOfNotNull(
+        context.packageManager.resolveActivity(Intent(Intent.ACTION_DIAL), 0)?.activityInfo?.packageName,
+    )).firstOrNull { it in byId }
+
     fun watch(callback: LauncherApps.Callback) = service.registerCallback(callback)
 
     fun unwatch(callback: LauncherApps.Callback) = service.unregisterCallback(callback)

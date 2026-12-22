@@ -99,6 +99,7 @@ data class Layout(
         val TYPES = setOf(
             "app", "folder", "list", "clock", "date", "battery", "text", "ask", "search", "drawer",
             "calendar", "analog", "suggestions", "widget", "shortcut",
+            "hero", "music", "weather", "rings",
         )
         val GESTURES = listOf("swipeUp", "swipeDown", "doubleTap")
         val FONTS = setOf("sans", "light", "condensed", "serif", "mono")
@@ -175,7 +176,7 @@ data class Layout(
             val theme = Theme(
                 background = color(t, "background", "theme") ?: d.background,
                 background2 = color(t, "background2", "theme"),
-                text = color(t, "text", "theme") ?: d.text,
+                text = if (t.str("text") == "auto") "auto" else color(t, "text", "theme") ?: d.text,
                 accent = color(t, "accent", "theme") ?: d.accent,
                 font = choice(t, "font", FONTS, "theme") ?: d.font,
                 iconShape = choice(t, "iconShape", SHAPES, "theme") ?: d.iconShape,
