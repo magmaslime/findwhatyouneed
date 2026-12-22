@@ -250,13 +250,13 @@ data class Layout(
             val items = mutableListOf(
                 Item("clock", 0, 0, 4, 2),
                 Item("date", 0, 2, 4, 1),
-                Item("ask", 0, 3, 4, 1, bg = "#33FFFFFF", radius = 28),
+                Item("ask", 0, 3, 4, 1, bg = "#33FFFFFF"),
             )
             others.filter { it !in favourites }.take(8).forEachIndexed { i, a ->
                 items += Item("app", i % 4, 5 + i / 4, 1, 1, app = a)
             }
             return Layout(
-                Theme(), listOf(Page(4, 7, items)), favourites.take(5),
+                Theme(iconShape = "rounded"), listOf(Page(4, 7, items)), favourites.take(5),
                 mapOf("swipeUp" to "drawer", "swipeDown" to "ask", "doubleTap" to "none"),
             )
         }

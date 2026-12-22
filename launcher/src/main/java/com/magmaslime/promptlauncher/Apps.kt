@@ -1,5 +1,6 @@
 package com.magmaslime.promptlauncher
 
+import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,13 +9,23 @@ import android.content.pm.LauncherApps
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Process
 import android.provider.MediaStore
+import android.view.View
 import android.widget.Toast
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
 
 /**
  * [id] is what layouts use: the package name, or package/activity for the second and later icons
@@ -26,7 +37,7 @@ class App(val id: String, val label: String, val info: LauncherActivityInfo) {
 
 class Apps(private val context: Context) {
     private val service = context.getSystemService(LauncherApps::class.java)
-    private val icons = HashMap<String, Bitmap>()
+    private val icons = ConcurrentHashMap<String, Bitmap>()
 
     /** Sorted by name. */
     var all: List<App> = emptyList()
@@ -56,7 +67,17 @@ class Apps(private val context: Context) {
 
     fun unwatch(callback: LauncherApps.Callback) = service.unregisterCallback(callback)
 
-    fun open(app: App) = attempt { service.startMainActivity(app.component, Process.myUserHandle(), null, null) }
+    /** Opens an app; its window grows out of [from] when given. */
+    fun open(app: App, from: View?): Boolean = attempt {
+        val options = from?.takeIf { it.isAttachedToWindow }?.let { ActivityOptions.makeScaleUpAnimation(it, 0, 0, it.width, it.height).toBundle() }
+        service.startMainActivity(app.component, Process.myUserHandle(), null, options)
+    }
+
+    /** Draws every icon ahead of time so scrolling never has to wait for one. */
+    fun preload(shape: String) {
+        val list = all
+        thread(priority = Thread.MIN_PRIORITY) { for (a in list) icon(a, shape) }
+    }
 
     fun details(app: App) = attempt { service.startAppDetailsActivity(app.component, Process.myUserHandle(), null, null) }
 
@@ -64,12 +85,12 @@ class Apps(private val context: Context) {
         context.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:" + app.component.packageName)))
     }
 
-    private fun attempt(action: () -> Unit) {
-        try {
-            action()
-        } catch (_: Exception) {
-            Toast.makeText(context, "Couldn't open that app", Toast.LENGTH_SHORT).show()
-        }
+    private fun attempt(action: () -> Unit): Boolean = try {
+        action()
+        true
+    } catch (_: Exception) {
+        Toast.makeText(context, "Couldn't open that app", Toast.LENGTH_SHORT).show()
+        false
     }
 
     /** Phone, messages, browser and camera: whichever ones exist. */
@@ -100,12 +121,10 @@ class Apps(private val context: Context) {
             icon.draw(canvas)
             return bitmap
         }
-        val corner = when (shape) {
-            "circle" -> f / 2
-            "rounded" -> f * 0.24f
-            else -> f * 0.04f
-        }
-        canvas.clipPath(Path().apply { addRoundRect(0f, 0f, f, f, corner, corner, Path.Direction.CW) })
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val outline = outline(shape, f)
+        // Drawn as a layer and then cut with an anti-aliased shape; clipping alone leaves jagged edges.
+        canvas.saveLayer(0f, 0f, f, f, null)
         if (icon is AdaptiveIconDrawable) {
             // Adaptive layers are 108 units wide with the middle 72 visible.
             val extra = px / 4
@@ -114,11 +133,43 @@ class Apps(private val context: Context) {
                 layer.draw(canvas)
             }
         } else {
-            canvas.drawColor(Color.WHITE)
-            val inset = px / 8
-            icon.setBounds(inset, inset, px - inset, px - inset)
-            icon.draw(canvas)
+            val probe = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+            icon.setBounds(0, 0, px, px)
+            icon.draw(Canvas(probe))
+            // Old-style icons that aren't full squares sit on a white tile instead.
+            val edge = px / 14
+            val full = listOf(edge to px / 2, px - 1 - edge to px / 2, px / 2 to edge, px / 2 to px - 1 - edge)
+                .all { (x, y) -> Color.alpha(probe.getPixel(x, y)) > 240 }
+            if (full) canvas.drawBitmap(probe, 0f, 0f, null) else {
+                canvas.drawColor(Color.WHITE)
+                val inset = px / 8
+                icon.setBounds(inset, inset, px - inset, px - inset)
+                icon.draw(canvas)
+            }
         }
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        canvas.saveLayer(0f, 0f, f, f, paint)
+        canvas.drawPath(outline, Paint(Paint.ANTI_ALIAS_FLAG))
+        canvas.restore()
+        canvas.restore()
         return bitmap
+    }
+
+    private fun outline(shape: String, f: Float) = Path().apply {
+        when (shape) {
+            "circle" -> addOval(0f, 0f, f, f, Path.Direction.CW)
+            "square" -> addRoundRect(0f, 0f, f, f, f * 0.05f, f * 0.05f, Path.Direction.CW)
+            else -> {
+                // A superellipse: corners flow into the sides instead of starting abruptly.
+                val r = f / 2
+                for (i in 0 until 180) {
+                    val a = i * 2 * Math.PI / 180
+                    val x = r + r * Math.signum(cos(a)) * abs(cos(a)).pow(0.4)
+                    val y = r + r * Math.signum(sin(a)) * abs(sin(a)).pow(0.4)
+                    if (i == 0) moveTo(x.toFloat(), y.toFloat()) else lineTo(x.toFloat(), y.toFloat())
+                }
+                close()
+            }
+        }
     }
 }

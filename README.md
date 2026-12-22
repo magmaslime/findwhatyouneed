@@ -39,11 +39,13 @@ The `launcher/` folder holds a second app: an Android home screen that Claude re
 - **Ask without a key:** type the request, tap *Claude app*, copy the reply, then long-press the home screen → *Paste a layout*.
 - **By hand:** long-press → *Move things by hand*. Drag to move, tap to resize or remove.
 - **Undo:** long-press → *Undo last change*, up to 30 steps.
+- **Default home screen:** tap *Set as home screen* at the top. If Android shows no question, its *Default home app* page opens; choose Prompt Launcher there.
+- **Motion:** pages, the app drawer and folders follow your finger and settle on springs, at the screen's highest refresh rate.
 - **All apps:** swipe up. Hold an app there to add it to the home screen or uninstall it.
 
 Claude can place apps, folders, app lists, a clock, date, battery, text, search and ask boxes on a grid over several pages, and set the dock, gestures, colours, font and icon style. It can't show other apps' widgets or notifications.
 
-Each request sends Anthropic your words, the current layout and the names of your installed apps. The API key is stored encrypted on the phone.
+Each request sends Anthropic your words, the current layout, the names of your installed apps and which ones you open most from the launcher. The API key is stored encrypted on the phone.
 
 The layout format is described in `Prompt.kt`; `Layout.kt` checks every layout before it is used.
 

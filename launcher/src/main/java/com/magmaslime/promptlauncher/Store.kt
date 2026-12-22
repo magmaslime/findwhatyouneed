@@ -59,6 +59,17 @@ class Store(context: Context) {
         get() = prefs.getString("recent", "").orEmpty().split('\u0000').filter { it.isNotEmpty() }
         set(v) = prefs.edit().putString("recent", v.takeLast(5).joinToString("\u0000")).apply()
 
+    /** Counts opens from this launcher, so Claude can put the apps that matter within reach. */
+    fun opened(id: String) {
+        val o = read("opens") ?: JSONObject()
+        prefs.edit().putString("opens", o.put(id, o.optInt(id) + 1).toString()).apply()
+    }
+
+    fun mostUsed(): List<String> {
+        val o = read("opens") ?: return emptyList()
+        return o.keys().asSequence().sortedByDescending { o.optInt(it) }.take(20).toList()
+    }
+
     /** Encrypted with a key held in the phone's secure keystore. Empty means no key. */
     var apiKey: String
         get() = try {

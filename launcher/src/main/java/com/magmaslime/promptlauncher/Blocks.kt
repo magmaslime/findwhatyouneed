@@ -1,5 +1,9 @@
 package com.magmaslime.promptlauncher
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.StateListAnimator
+import android.animation.TimeInterpolator
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -17,6 +21,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -26,8 +32,8 @@ import android.widget.TextView
 /** Turns layout items into views. */
 class Blocks(private val context: Context, private val apps: Apps, private val theme: Theme, private val actions: Actions) {
     interface Actions {
-        fun open(app: App)
-        fun openFolder(item: Item)
+        fun open(app: App, from: View)
+        fun openFolder(item: Item, from: View)
         fun ask()
         fun drawer(search: Boolean)
     }
@@ -53,15 +59,16 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "date" -> clock(item, "EEEE d MMMM", "EEEE d MMMM", 28)
             "battery" -> Battery(context).also { style(it, item, 40) }
             "text" -> label(item, item.text.orEmpty(), 40)
-            "ask" -> label(item, item.text ?: "Ask Claude to change this screen…", 16).tap { actions.ask() }
-            "search" -> label(item, item.text ?: "Search apps", 16).tap { actions.drawer(true) }
-            "drawer" -> label(item, item.text ?: "All apps", 16).tap { actions.drawer(false) }
+            "ask" -> pill(item, item.text ?: "Ask Claude to change this", R.drawable.ic_ask, Color.parseColor(theme.accent)) { actions.ask() }
+            "search" -> pill(item, item.text ?: "Search", R.drawable.ic_search, null) { actions.drawer(true) }
+            "drawer" -> pill(item, item.text ?: "All apps", R.drawable.ic_apps, null) { actions.drawer(false) }
             else -> View(context)
         }
         return FrameLayout(context).apply {
             val gap = dp(if (item.type == "app") 0 else 4)
             setPadding(gap, gap, gap, gap)
-            item.bg?.let { colour ->
+            // Pills paint their own background.
+            if (item.type !in PILLS) item.bg?.let { colour ->
                 content.background = GradientDrawable().apply {
                     setColor(Color.parseColor(colour))
                     cornerRadius = dp(item.radius).toFloat()
@@ -72,7 +79,17 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         }
     }
 
-    private fun <T : View> T.tap(action: () -> Unit): T = apply { setOnClickListener { action() } }
+    private fun <T : View> T.tap(action: (View) -> Unit): T = apply {
+        setOnClickListener { action(it) }
+        // Shrinks a little under the finger and springs back.
+        stateListAnimator = StateListAnimator().apply {
+            fun scale(to: Float, ms: Long, curve: TimeInterpolator) = ObjectAnimator.ofPropertyValuesHolder(
+                this@tap, PropertyValuesHolder.ofFloat(View.SCALE_X, to), PropertyValuesHolder.ofFloat(View.SCALE_Y, to),
+            ).apply { duration = ms; interpolator = curve }
+            addState(intArrayOf(android.R.attr.state_pressed), scale(0.9f, 110, DecelerateInterpolator()))
+            addState(intArrayOf(), scale(1f, 320, OvershootInterpolator(2.5f)))
+        }
+    }
 
     private fun gravity(item: Item) = Gravity.CENTER_VERTICAL or when (item.align) {
         "left" -> Gravity.START
@@ -102,6 +119,44 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     private fun label(item: Item, words: String, largest: Int) = TextView(context).apply {
         text = words
         style(this, item, largest)
+    }
+
+    /** A slim rounded bar with a symbol, centred in its cell however tall that is. */
+    private fun pill(item: Item, words: String, symbol: Int, tint: Int?, action: () -> Unit): View {
+        val colour = Color.parseColor(item.color ?: theme.text)
+        val bar = LinearLayout(context).apply {
+            gravity = gravity(item)
+            setPadding(dp(18), 0, dp(18), 0)
+            contentDescription = words
+            background = GradientDrawable().apply {
+                setColor(item.bg?.let { Color.parseColor(it) } ?: 0x33FFFFFF)
+                setStroke(maxOf(1, dp(1) / 2), 0x26FFFFFF)
+                cornerRadius = dp(if (item.radius == 16) 26 else item.radius).toFloat()
+            }
+            addView(ImageView(context).apply {
+                setImageResource(symbol)
+                setColorFilter(tint ?: colour)
+            }, LinearLayout.LayoutParams(dp(20), dp(20)).also { it.marginEnd = dp(10) })
+            addView(TextView(context).apply {
+                text = words
+                typeface = font
+                setTextColor(colour)
+                alpha = 0.92f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, (item.size ?: 16).toFloat())
+            })
+            tap { action() }
+        }
+        return object : FrameLayout(context) {
+            override fun onMeasure(w: Int, h: Int) {
+                bar.layoutParams.height = minOf(dp(52), MeasureSpec.getSize(h))
+                super.onMeasure(w, h)
+            }
+        }.apply {
+            setPadding(dp(4), 0, dp(4), 0)
+            addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, dp(52), Gravity.CENTER_VERTICAL))
+        }
     }
 
     private fun clock(item: Item, twelve: String, twentyFour: String, largest: Int) = TextClock(context).apply {
@@ -136,26 +191,27 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             setPadding(dp(2), dp(2), dp(2), dp(2))
             if (show != "text") {
                 // Fill a big cell, but never overflow a small one.
-                val normal = dp((52 * theme.iconSize).toInt())
+                val normal = dp((58 * theme.iconSize).toInt())
                 val scaled = if (item != null && (item.w > 1 || item.h > 1)) normal * minOf(item.w, item.h) else normal
-                addView(capped(icon(app), scaled, if (show == "both") dp(18) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(capped(icon(app), scaled, if (show == "both") dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
             if (show != "icon") addView(
-                name(words, item, if (show == "text") 16 else 12).also { it.gravity = if (show == "text") gravity(item!!) else Gravity.CENTER },
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
+                name(words, item, if (show == "text") 16 else 11).also { it.gravity = if (show == "text") gravity(item!!) else Gravity.CENTER },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { if (show == "both") it.topMargin = dp(4) },
             )
-            setOnClickListener { actions.open(app) }
+            tap { actions.open(app, it) }
         }
     }
 
     /** Holds an icon that shrinks with its cell, leaving [reserve] for the name, but stops growing at [cap]. */
-    private fun capped(image: ImageView, cap: Int, reserve: Int) = object : FrameLayout(context) {
+    private fun capped(image: View, cap: Int, reserve: Int) = object : FrameLayout(context) {
         override fun onMeasure(w: Int, h: Int) {
             val room = if (MeasureSpec.getMode(h) == MeasureSpec.UNSPECIFIED) cap else MeasureSpec.getSize(h) - reserve
-            val side = MeasureSpec.makeMeasureSpec(minOf(cap, maxOf(room, dp(12))), MeasureSpec.EXACTLY)
-            super.onMeasure(w, side)
+            val side = minOf(cap, maxOf(room, dp(12)), MeasureSpec.getSize(w))
+            image.layoutParams.width = side // square and centred, so zooms start exactly from the icon
+            super.onMeasure(w, MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY))
         }
-    }.apply { addView(image, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
+    }.apply { addView(image, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER_HORIZONTAL)) }
 
     private fun list(item: Item) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -170,7 +226,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 }
                 if (item.show != "icon") addView(name(app.label, item, 20))
                 contentDescription = app.label
-                setOnClickListener { actions.open(app) }
+                tap { actions.open(app, it) }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
     }
@@ -184,21 +240,28 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             val grid = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
-                    setColor(0x40FFFFFF)
-                    cornerRadius = dp(14).toFloat()
+                    setColor(0x4DFFFFFF)
+                    cornerRadius = dp(16).toFloat()
                 }
-                setPadding(dp(6), dp(6), dp(6), dp(6))
-                inside.take(4).chunked(2).forEach { pair ->
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                val across = if (inside.size > 4) 3 else 2
+                repeat(across) { row ->
                     addView(LinearLayout(context).apply {
-                        pair.forEach { a -> addView(icon(a).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)) }
-                        if (pair.size == 1) addView(View(context), LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                        repeat(across) { col ->
+                            val a = inside.getOrNull(row * across + col)
+                            val cell = a?.let { icon(it).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) } } ?: View(context)
+                            addView(cell, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                        }
                     }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
                 }
             }
-            val side = dp((52 * theme.iconSize).toInt())
-            addView(grid, LinearLayout.LayoutParams(side, side))
-            if (theme.labels) addView(name(item.text ?: "Folder", item, 12).also { it.gravity = Gravity.CENTER })
-            setOnClickListener { actions.openFolder(item) }
+            val side = dp((58 * theme.iconSize).toInt()) * minOf(item.w, item.h)
+            addView(capped(grid, side, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            if (theme.labels) addView(
+                name(item.text ?: "Folder", item, 11).also { it.gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) },
+            )
+            tap { actions.openFolder(item, grid) }
         }
     }
 
@@ -226,6 +289,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     }
 
     private companion object {
+        val PILLS = setOf("ask", "search", "drawer")
         val GREY = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
     }
 }

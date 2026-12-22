@@ -49,7 +49,7 @@ import java.io.File
 class FakeInfo {
     lateinit var name: String
 
-    @Implementation fun getComponentName() = ComponentName("app.${name.lowercase()}", "app.Main")
+    @Implementation fun getComponentName() = ComponentName(if ('.' in name) name else "app.${name.lowercase()}", "app.Main")
     @Implementation fun getLabel(): CharSequence = name
     @Implementation fun getBadgedIcon(density: Int): android.graphics.drawable.Drawable {
         val hue = (name.hashCode() and 0xffff) % 360f
@@ -195,6 +195,7 @@ class HomeActivityTest {
         settle()
         assertEquals("ch", field.text.toString())
         @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
         assertNull(find { it is EditText })
     }
 
@@ -231,6 +232,106 @@ class HomeActivityTest {
         assertEquals(3 to 4, now.x to now.y)
     }
 
+    @Test fun folderZoomsAndCloses() {
+        use(night)
+        val (x, y) = centre(described("Games")!!)
+        touch(x, y)
+        settle()
+        shot("6-folder")
+        assertNotNull("folder did not open", text("Racer"))
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        assertNull(text("Racer"))
+    }
+
+    @Test fun pageFollowsFingerAndCanBeLetGo() {
+        use(night)
+        val t = SystemClock.uptimeMillis()
+        val w = window.width.toFloat()
+        val y = window.height / 2f
+        fun send(a: Int, x: Float) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, x, y, 0))
+        send(MotionEvent.ACTION_DOWN, w * 0.8f)
+        send(MotionEvent.ACTION_MOVE, w * 0.7f)
+        send(MotionEvent.ACTION_MOVE, w * 0.4f)
+        shot("7-mid-swipe")
+        val first = find { it is PageView } as PageView
+        assertEquals(-0.3f * w, first.translationX, w * 0.02f)
+        // Dragged back and dropped slowly: stays on the first page.
+        for (i in 1..10) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(30))
+            send(MotionEvent.ACTION_MOVE, w * (0.4f + 0.02f * i))
+        }
+        send(MotionEvent.ACTION_UP, w * 0.6f)
+        settle()
+        assertEquals(0f, first.translationX, 1f)
+    }
+
+    @Test fun springSettlesAndKeepsItsPromise() {
+        val seen = mutableListOf<Float>()
+        val s = Spring(0f) { seen += it }
+        var ended = false
+        s.animateTo(1f) { ended = true }
+        settle()
+        settle()
+        assertTrue(ended)
+        assertEquals(1f, s.value, 0f)
+        assertTrue("only ${seen.size} frames", seen.size > 15)
+        assertTrue(seen.all { it in -0.01f..1.02f })
+    }
+
+    @Test fun androidSeesALauncher() {
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val found = app.packageManager.queryIntentActivities(i, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        assertTrue(found.any { it.activityInfo.name == HomeActivity::class.java.name })
+    }
+
+    @Test fun offersToBecomeDefaultAndFallsBackToSettings() {
+        assertNull(text("Set as home screen")) // the only launcher here, so already the default
+        val pm = shadowOf(app.packageManager)
+        app.packageManager.setComponentEnabledSetting(
+            ComponentName(app, HomeActivity::class.java), android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, 0,
+        )
+        val other = ComponentName("other.launcher", "other.Home")
+        pm.addActivityIfNotPresent(other)
+        pm.addIntentFilterForActivity(other, android.content.IntentFilter(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            addCategory(Intent.CATEGORY_DEFAULT)
+        })
+        controller.pause().resume()
+        settle()
+        shot("8-banner")
+        text("Set as home screen")!!.performClick()
+        settle()
+        val asked = shadowOf(home).nextStartedActivityForResult
+        if (asked != null) {
+            // Android says no without showing anything.
+            shadowOf(home).receiveResult(asked.intent, android.app.Activity.RESULT_CANCELED, null)
+        }
+        assertEquals(android.provider.Settings.ACTION_HOME_SETTINGS, shadowOf(home).nextStartedActivity.action)
+    }
+
+    /** Renders someone's own layout: LAYOUT=<folder with layout.json and apps.txt>. */
+    @Test fun customLayout() {
+        val folder = File(System.getenv("LAYOUT") ?: return)
+        val service = shadowOf(app.getSystemService(LauncherApps::class.java))
+        val ids = File(folder, "apps.txt").readText().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        for (n in ids) {
+            val info = Shadow.newInstanceOf(LauncherActivityInfo::class.java)
+            Shadow.extract<FakeInfo>(info).name = n
+            service.addActivity(Process.myUserHandle(), info)
+        }
+        val json = Layout.extractJson(File(folder, "layout.json").readText())!!
+        assertEquals(emptyList<String>(), Layout.parse(json, ids.toSet()).problems)
+        controller.destroy()
+        Store(app).save(Layout.parse(json, null).layout, null)
+        launch()
+        shot("9-custom")
+        val (x, y) = centre(described("Money")!!)
+        touch(x, y)
+        settle()
+        shot("9-custom-folder")
+    }
+
     @Test fun askWithoutKeyExplains() {
         val x = window.width / 2f
         touch(x, window.height * 0.3f, x, window.height * 0.7f)
@@ -243,6 +344,6 @@ class HomeActivityTest {
         val before = saved()
         use("hello there")
         assertEquals(before, saved())
-        assertTrue(text("Ask Claude to change this screen…") != null)
+        assertTrue(text("Ask Claude to change this") != null)
     }
 }

@@ -1,5 +1,8 @@
 package com.magmaslime.promptlauncher
 
+import android.animation.Animator
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -8,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.OvershootInterpolator
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -18,8 +22,11 @@ class PageView(context: Context, val page: Page, private val build: (Item) -> Vi
         set(v) {
             field = v
             invalidate()
+            if (isAttachedToWindow) wiggle(v)
         }
-    var onDrop: (index: Int, x: Int, y: Int) -> Unit = { _, _, _ -> }
+
+    /** Returns false if the item can't go there; it then glides back. */
+    var onDrop: (index: Int, x: Int, y: Int) -> Boolean = { _, _, _ -> false }
     var onPick: (index: Int) -> Unit = {}
 
     private val gridPaint = Paint().apply { color = 0x55FFFFFF; strokeWidth = resources.displayMetrics.density }
@@ -33,6 +40,35 @@ class PageView(context: Context, val page: Page, private val build: (Item) -> Vi
         setWillNotDraw(false)
         clipChildren = false
         page.items.forEach { addView(build(it)) }
+    }
+
+    private val wiggles = mutableListOf<Animator>()
+
+    /** The gentle shake that shows things can be moved. Bigger items turn less. */
+    private fun wiggle(on: Boolean) {
+        wiggles.forEach { it.cancel() }
+        wiggles.clear()
+        for (i in 0 until childCount) getChildAt(i).rotation = 0f
+        if (!on || !ValueAnimator.areAnimatorsEnabled()) return
+        for (i in 0 until childCount) {
+            val angle = 1.6f / maxOf(page.items[i].w, page.items[i].h)
+            wiggles += ObjectAnimator.ofFloat(getChildAt(i), View.ROTATION, -angle, angle).apply {
+                duration = 130L + i % 4 * 12
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                start()
+            }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        wiggle(editing)
+    }
+
+    override fun onDetachedFromWindow() {
+        wiggle(false)
+        super.onDetachedFromWindow()
     }
 
     private fun edge(i: Int, count: Int, total: Int) = total * i / count
@@ -78,6 +114,7 @@ class PageView(context: Context, val page: Page, private val build: (Item) -> Vi
                 downX = ev.x
                 downY = ev.y
                 moved = false
+                if (held >= 0) getChildAt(held).animate().scaleX(1.08f).scaleY(1.08f).alpha(0.9f).setDuration(120).start()
             }
             MotionEvent.ACTION_MOVE -> if (held >= 0) {
                 if (hypot(ev.x - downX, ev.y - downY) > slop) moved = true
@@ -85,7 +122,6 @@ class PageView(context: Context, val page: Page, private val build: (Item) -> Vi
                     translationX = ev.x - downX
                     translationY = ev.y - downY
                     translationZ = 20f
-                    alpha = 0.8f
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (held >= 0) {
@@ -94,11 +130,11 @@ class PageView(context: Context, val page: Page, private val build: (Item) -> Vi
                 val c = getChildAt(i)
                 val x = ((c.left + c.translationX) * page.cols / width).roundToInt()
                 val y = ((c.top + c.translationY) * page.rows / height).roundToInt()
-                c.translationX = 0f
-                c.translationY = 0f
-                c.translationZ = 0f
-                c.alpha = 1f
-                if (ev.actionMasked == MotionEvent.ACTION_UP) if (moved) onDrop(i, x, y) else onPick(i)
+                val placed = ev.actionMasked == MotionEvent.ACTION_UP && moved && onDrop(i, x, y)
+                // When placed, the page is rebuilt and the new view carries on from here.
+                if (!placed) c.animate().translationX(0f).translationY(0f).translationZ(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setDuration(320).setInterpolator(OvershootInterpolator(1.2f)).start()
+                if (ev.actionMasked == MotionEvent.ACTION_UP && !moved) onPick(i)
             }
         }
         return true
