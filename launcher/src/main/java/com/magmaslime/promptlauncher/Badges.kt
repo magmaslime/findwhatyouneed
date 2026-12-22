@@ -21,8 +21,23 @@ import java.util.WeakHashMap
 class Badges : NotificationListenerService() {
     override fun onListenerConnected() = count()
     override fun onListenerDisconnected() = show(emptyMap())
-    override fun onNotificationPosted(n: StatusBarNotification) = count()
-    override fun onNotificationRemoved(n: StatusBarNotification) = count()
+    override fun onNotificationPosted(n: StatusBarNotification) = later()
+    override fun onNotificationRemoved(n: StatusBarNotification) = later()
+    override fun onDestroy() {
+        if (again === counting) again = null
+        main.removeCallbacks(counting)
+        super.onDestroy()
+    }
+
+    private val counting = Runnable { count() }
+
+    /** Downloads and players post many times a second, so counting waits for a pause, and for someone to see it. */
+    private fun later() {
+        again = counting
+        if (!seen) return
+        main.removeCallbacks(counting)
+        main.postDelayed(counting, 250)
+    }
 
     private fun count() {
         val now = try {
@@ -42,8 +57,17 @@ class Badges : NotificationListenerService() {
         private val views: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
         private val main = Handler(Looper.getMainLooper())
 
+        /** Set by the home screen while it is in front. Coming back counts what was missed. */
+        var seen = false
+            set(v) {
+                field = v
+                if (v) again?.let { again = null; it.run() }
+            }
+        private var again: Runnable? = null
+
         fun show(new: Map<String, Int>) {
             main.post {
+                if (new == counts) return@post
                 counts = new
                 views.forEach { it.invalidate() }
             }

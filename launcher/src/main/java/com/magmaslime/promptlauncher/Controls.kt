@@ -19,27 +19,31 @@ import android.widget.ListView
 import android.widget.Switch
 import android.widget.TextView
 
-/** Letters down the side of the app list: slide a finger along them to jump. */
+/** Letters along the bottom of the app pages: those on the page are lit, and a finger sliding along them jumps. */
 @SuppressLint("ViewConstructor")
-class Scrubber(context: Context, private val onLetter: (String) -> Unit) : View(context) {
+class Scrubber(context: Context, private val onLetter: (String) -> Unit, private val onEnd: () -> Unit) : View(context) {
     var letters: List<String> = emptyList()
         set(v) { field = v; invalidate() }
+
+    /** The letters on the page in view. */
+    var here: Set<String> = emptySet()
+        set(v) { if (v != field) { field = v; invalidate() } }
     private val unit = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Face.medium
     }
     private var at = -1
-    private val step get() = minOf(20 * unit, height / maxOf(1f, letters.size.toFloat()))
-    private val top0 get() = (height - step * letters.size) / 2
+    private val step get() = minOf(26 * unit, (width - 24 * unit) / maxOf(1f, letters.size.toFloat()))
+    private val left0 get() = (width - step * letters.size) / 2
 
     override fun onDraw(canvas: Canvas) {
         letters.forEachIndexed { i, s ->
-            val near = if (at < 0) 0f else (1 - kotlin.math.abs(i - at) / 4f).coerceAtLeast(0f)
-            paint.textSize = (11 + 9 * near) * unit
-            paint.color = if (i == at) Color.WHITE else 0xB3FFFFFF.toInt()
-            // Letters near the finger lean out from under it.
-            canvas.drawText(s, width / 2f - 34 * unit * near * near, top0 + step * (i + 0.5f) - (paint.ascent() + paint.descent()) / 2, paint)
+            val near = if (at < 0) 0f else (1 - kotlin.math.abs(i - at) / 3f).coerceAtLeast(0f)
+            paint.textSize = (11.5f + 10 * near) * unit
+            paint.color = if (i == at || (at < 0 && s in here)) Color.WHITE else 0x73FFFFFF
+            // Letters near the finger rise out from under it.
+            canvas.drawText(s, left0 + step * (i + 0.5f), height / 2f - 26 * unit * near * near - (paint.ascent() + paint.descent()) / 2, paint)
         }
     }
 
@@ -47,11 +51,11 @@ class Scrubber(context: Context, private val onLetter: (String) -> Unit) : View(
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (letters.isEmpty()) return false
         val now = if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) -1
-        else ((e.y - top0) / step).toInt().coerceIn(0, letters.lastIndex)
+        else ((e.x - left0) / step).toInt().coerceIn(0, letters.lastIndex)
         if (now != at) {
             at = now
             invalidate()
-            if (now >= 0) {
+            if (now < 0) onEnd() else {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 onLetter(letters[now])
             }

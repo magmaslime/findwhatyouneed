@@ -151,7 +151,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        useFastestRefreshRate()
+        hurry(true)
         root = Root()
         root.setOnApplyWindowInsetsListener { _, i ->
             insets = Rect(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom)
@@ -168,24 +168,46 @@ class HomeActivity : Activity(), Blocks.Actions {
         apps.watch(appChanges)
     }
 
-    /** Asks for the screen's highest refresh rate at its current resolution, such as 120 Hz. */
+    private var quick = false
+    private var touching = false
+    private var lastMoved = 0L
+
+    /**
+     * Asks for the screen's highest refresh rate, such as 120 Hz, or leaves it to the phone.
+     * It is only asked for around touches and motion: a still picture at 120 Hz looks the same and costs battery.
+     */
     @Suppress("DEPRECATION")
-    private fun useFastestRefreshRate() {
+    private fun hurry(on: Boolean) {
+        if (on) {
+            lastMoved = android.os.SystemClock.uptimeMillis()
+            main.removeCallbacks(calm)
+            main.postDelayed(calm, REST)
+        }
+        if (on == quick) return
         val display = windowManager.defaultDisplay ?: return
         val now = display.mode
         val best = display.supportedModes
             .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
             .maxByOrNull { it.refreshRate } ?: return
+        quick = on
         window.attributes = window.attributes.apply {
-            preferredDisplayModeId = best.modeId
-            preferredRefreshRate = best.refreshRate
+            preferredDisplayModeId = if (on) best.modeId else 0
+            preferredRefreshRate = if (on) best.refreshRate else 0f
+        }
+    }
+
+    private val calm = object : Runnable {
+        override fun run() {
+            val moving = touching || meter != null || listOfNotNull(scroll, drawerOpen, folderOpen, arrive, morph, drawer?.leaves?.spring).any { it.running }
+            if (moving || android.os.SystemClock.uptimeMillis() - lastMoved < REST - 100) main.postDelayed(this, REST) else hurry(false)
         }
     }
 
     override fun onResume() {
         super.onResume()
         // The resolution or the default home app may have been changed in Settings meanwhile.
-        useFastestRefreshRate()
+        quick = false
+        hurry(true)
         val needed = !isDefault() && !bannerClosed
         val dark = lightWallpaper()
         // Music needs the permission that badges use, which may have just been given.
@@ -204,7 +226,8 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     override fun onStart() {
         super.onStart()
-        Agenda.forget()
+        Agenda.wake()
+        Badges.seen = true
         widgets.start()
         if (Store.changedElsewhere) {
             Store.changedElsewhere = false
@@ -222,9 +245,14 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onStop() {
         super.onStop()
         widgets.stop()
+        Badges.seen = false
         main.removeCallbacks(clock)
+        main.removeCallbacks(calm)
+        main.removeCallbacks(looker)
+        hurry(false)
         stopMeter()
         away = true
+        touching = false
         // Out of sight, so whatever the app was opened from can go without ceremony.
         cancelDrag()
         showing?.dismiss(atOnce = true)
@@ -233,7 +261,16 @@ class HomeActivity : Activity(), Blocks.Actions {
         drawerOpen.snapTo(0f)
     }
 
+    /** The phone is short of memory while something else is in front: what can be built again goes. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (away && level >= TRIM_MEMORY_BACKGROUND) dropDrawer()
+    }
+
     override fun onDestroy() {
+        main.removeCallbacks(calm)
+        main.removeCallbacks(looker)
+        finder.shutdownNow()
         apps.unwatch(appChanges)
         main.removeCallbacks(reload)
         main.removeCallbacks(settled)
@@ -440,7 +477,9 @@ class HomeActivity : Activity(), Blocks.Actions {
             val now = usage.rank()
             main.post {
                 if (isDestroyed) return@post
+                val before = wanted().take(12)
                 ranked = now
+                if (wanted().take(12) == before) return@post
                 // Never swap icons under a finger that is moving things.
                 if (!editing && lifted == null) blocks.refresh()
             }
@@ -476,7 +515,7 @@ class HomeActivity : Activity(), Blocks.Actions {
                 choosing = item
                 try {
                     @Suppress("DEPRECATION")
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PHOTO_REQUEST)
+                    pickPicture(PHOTO_REQUEST)
                 } catch (_: Exception) {
                     toast("There's no app to pick a photo with")
                 }
@@ -490,6 +529,12 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     override fun onRequestPermissionsResult(request: Int, names: Array<String>, results: IntArray) {
+        if (request == PEOPLE_REQUEST && results.isNotEmpty()) {
+            // The search that led here goes on, now with people.
+            drawer?.field?.let { it.setText(it.text.toString()); it.setSelection(it.text.length) }
+            if (results[0] != PackageManager.PERMISSION_GRANTED && !shouldShowRequestPermissionRationale(names[0])) toast("You can allow contacts in App info, under Permissions")
+            return
+        }
         if (request != CALENDAR_REQUEST || results.isEmpty()) return
         if (results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) render()
         // Android stops asking after two refusals.
@@ -569,7 +614,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         toast("Pick your wallpaper picture")
         try {
             @Suppress("DEPRECATION")
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), WALLPAPER_REQUEST)
+            pickPicture(WALLPAPER_REQUEST)
         } catch (_: Exception) {
             toast("There's no app to pick a picture with")
         }
@@ -640,7 +685,12 @@ class HomeActivity : Activity(), Blocks.Actions {
         when {
             showing != null -> showing?.dismiss()
             folder != null -> closeFolder()
-            drawerOpen.target > 0f -> closeDrawer()
+            drawerOpen.target > 0f -> drawer.let { d ->
+                if (d != null && d.searching && !cameToSearch) {
+                    d.field.text.clear()
+                    hideKeyboard()
+                } else closeDrawer()
+            }
             editing -> edit(false)
             page != 0 -> goTo(0)
         }
@@ -804,6 +854,9 @@ class HomeActivity : Activity(), Blocks.Actions {
         })
     }
 
+    private var wallpaperAt = -1f
+    private var blurred = 0
+
     /** Puts every page where [at] says; 1.5 is halfway between the second and third page. */
     private fun placePages(at: Float) {
         val width = pager.width.toFloat()
@@ -826,7 +879,9 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
         val token = root.windowToken ?: return
         if (views.size > 1) try {
-            WallpaperManager.getInstance(this).setWallpaperOffsets(token, (at / (views.size - 1)).coerceIn(0f, 1f), 0.5f)
+            val to = (at / (views.size - 1)).coerceIn(0f, 1f)
+            if (to != wallpaperAt) WallpaperManager.getInstance(this).setWallpaperOffsets(token, to, 0.5f)
+            wallpaperAt = to
         } catch (_: Exception) {
             // The wallpaper just stays still.
         }
@@ -853,6 +908,9 @@ class HomeActivity : Activity(), Blocks.Actions {
         home.scaleX = scale
         home.scaleY = scale
         home.alpha = ((1 - drawer * 1.15f) * (1 - 0.85f * folder) * (1 - 0.35f * menu) * (1 - 0.8f * arrive.value)).coerceIn(0f, 1f)
+        // Behind the open drawer nothing can be seen, so nothing there needs to tick or be drawn.
+        val seen = if (home.alpha > 0f) View.VISIBLE else View.INVISIBLE
+        if (home.visibility != seen) home.visibility = seen
         // Status bar icons go dark on a light wallpaper, unless something dark covers it.
         val light = darkInk && screen.theme.text == "auto" && depth < 0.35f
         val bars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -862,8 +920,10 @@ class HomeActivity : Activity(), Blocks.Actions {
             if (want != v.systemUiVisibility) v.systemUiVisibility = want
         }
         if (Build.VERSION.SDK_INT >= 31) {
-            val r = depth * dp(22)
-            home.setRenderEffect(if (r < 1f) null else RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
+            // The drawer covers what is behind it by itself. Blurring is the dearest thing on the screen, so it changes in steps.
+            val r = (maxOf(folder, menu * 0.7f) * 11).roundToInt()
+            if (r != blurred) home.setRenderEffect(if (r == 0) null else (r * dp(2)).toFloat().let { RenderEffect.createBlurEffect(it, it, Shader.TileMode.CLAMP) })
+            blurred = r
         }
     }
 
@@ -912,7 +972,9 @@ class HomeActivity : Activity(), Blocks.Actions {
     // ---- Blocks.Actions
 
     override fun open(app: App, from: View) {
-        if (!editing) launch(app, from)
+        if (editing) return
+        drawer?.let { if (drawerOpen.target > 0f && it.query.isNotEmpty()) store.picked(it.query, app.id) }
+        launch(app, from)
     }
     override fun ask() = showAsk()
     override fun drawer(search: Boolean) = openDrawer(search)
@@ -1064,7 +1126,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
     }
 
-    private enum class Drag { NONE, PAGES, DRAWER, OTHER }
+    private enum class Drag { NONE, PAGES, DRAWER, LEAVES, OTHER }
 
     /** Watches every touch. Once a touch is clearly a swipe it is taken from the views below and moves the screen directly. */
     @SuppressLint("ViewConstructor")
@@ -1128,6 +1190,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             x = ev.x
             y = ev.y
+            touching = ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL
+            if (ev.actionMasked != MotionEvent.ACTION_MOVE) hurry(true)
             if (lifted != null && ev.actionMasked != MotionEvent.ACTION_DOWN) {
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_MOVE -> carry(x, y)
@@ -1184,8 +1248,25 @@ class HomeActivity : Activity(), Blocks.Actions {
             val dy = ev.y - downY
             if (maxOf(abs(dx), abs(dy)) <= slop) return
             decided = true
-            if (scrubber?.let { drawerOpen.target > 0f && it.inWindow().contains(downX, downY) } == true) return
             val sideways = abs(dx) > abs(dy)
+            val d = drawer
+            if (d != null && drawerOpen.target > 0f && folder == null && showing == null) {
+                when {
+                    d.overLetters(downX, downY) -> Unit
+                    sideways -> if (!d.searching && !d.keeps(downX, downY)) grab(Drag.LEAVES, ev)
+                    // Pulling down closes it.
+                    dy > 0 && d.canPull() -> {
+                        hideKeyboard()
+                        grab(Drag.DRAWER, ev)
+                    }
+                    // Pushing up on the pages goes to the search box, as pulling down does at home.
+                    dy < 0 && !d.searching && !d.keeps(downX, downY) -> {
+                        held = true
+                        openDrawer(true)
+                    }
+                }
+                return
+            }
             when {
                 editTouch -> {
                     val t = touched
@@ -1202,11 +1283,6 @@ class HomeActivity : Activity(), Blocks.Actions {
                     grab(Drag.DRAWER, ev)
                 }
                 active -> grab(Drag.OTHER, ev)
-                // Pull the drawer down once its list is at the top.
-                folder == null && showing == null && drawerOpen.target > 0f && !sideways && dy > 0 && drawerGrid?.canScrollVertically(-1) != true -> {
-                    hideKeyboard()
-                    grab(Drag.DRAWER, ev)
-                }
             }
         }
 
@@ -1230,6 +1306,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             when (what) {
                 Drag.PAGES -> { scroll.stop(); from = scroll.value }
                 Drag.DRAWER -> { drawerOpen.stop(); from = drawerOpen.value }
+                Drag.LEAVES -> drawer?.leaves?.let { fromPage = it.current; it.spring.stop(); from = it.spring.value }
                 else -> Unit
             }
         }
@@ -1237,6 +1314,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         private fun move(ev: MotionEvent) {
             when (drag) {
                 Drag.PAGES -> scroll.snapTo(Spring.rubberBand(from - (ev.x - downX) / width, 0f, views.lastIndex.toFloat()))
+                Drag.LEAVES -> drawer?.leaves?.let { it.spring.follow(Spring.rubberBand(from - (ev.x - downX) / width, 0f, it.pages.lastIndex.toFloat())) }
                 Drag.DRAWER -> drawerOpen.follow(Spring.rubberBand(from - (ev.y - downY) / drawerReach, 0f, 1f))
                 else -> Unit
             }
@@ -1254,6 +1332,12 @@ class HomeActivity : Activity(), Blocks.Actions {
                     // Pulling past the last page brings in all apps, like the App Library.
                     val pulled = from - (ev.x - downX) / width - views.lastIndex
                     if (!editing && fromPage == views.lastIndex && ev.actionMasked == MotionEvent.ACTION_UP && pulled > 0.3f) openDrawer(false)
+                }
+                Drag.LEAVES -> drawer?.leaves?.let {
+                    val v = -s.xVelocity / width
+                    it.go(Math.round(it.spring.value + v * 0.18f).coerceIn(fromPage - 1, fromPage + 1), v.coerceIn(-12f, 12f))
+                    // Pulling past the first page goes back home, the way pulling past home's last page came here.
+                    if (fromPage == 0 && ev.actionMasked == MotionEvent.ACTION_UP && from - (ev.x - downX) / width < -0.3f) closeDrawer()
                 }
                 Drag.DRAWER -> {
                     val v = -s.yVelocity / drawerReach
@@ -1902,174 +1986,119 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     // ---- all apps
 
-    private fun appGrid(shown: () -> List<App>, place: (App) -> Place) = GridView(this).apply {
-        numColumns = 4
-        verticalSpacing = dp(8)
-        setPadding(dp(8), dp(8), dp(8), dp(8))
-        clipToPadding = false
-        isVerticalScrollBarEnabled = false
-        selector = ColorDrawable(Color.TRANSPARENT)
-        val look = Blocks(context, apps, screen.theme.copy(text = "#FFFFFF", iconSize = 1.0, font = "sans"), this@HomeActivity)
-        // Views are kept per app, so scrolling back and forth builds nothing.
-        val made = HashMap<String, View>()
-        adapter = object : BaseAdapter() {
-            override fun getCount() = shown().size
-            override fun getItem(i: Int) = shown()[i]
-            override fun getItemId(i: Int) = i.toLong()
-            override fun getItemViewType(i: Int) = IGNORE_ITEM_VIEW_TYPE
-            override fun getView(i: Int, old: View?, parent: ViewGroup): View {
-                val app = shown()[i]
-                made[app.id]?.let { if (it.parent == null) return it }
-                return look.docked(app, labels = true).apply {
-                    layoutParams = android.widget.AbsListView.LayoutParams(MATCH_PARENT, dp(94))
-                    getChildAt(0).setOnLongClickListener { root.hold(Held(place(app), Item("app", 0, 0, 1, 1, app = app.id), this, anchor)); true }
-                    made[app.id] = this
-                }
-            }
-        }
-    }
+    private var drawer: Drawer? = null
 
-    private var drawer: View? = null
-    private var drawerField: EditText? = null
-    private var drawerGrid: GridView? = null
-    private var drawerTop: LinearLayout? = null
-    private var scrubber: Scrubber? = null
+    /** The drawer was opened to search, so leaving the search leaves the drawer. */
+    private var cameToSearch = false
 
     private fun inset(panel: View) = panel.setPadding(insets.left, insets.top, insets.right, insets.bottom)
 
     /** The drawer is built once and then only slides, so opening it never waits. */
-    /** What the line under the search box does: copies a sum's answer, or searches the web. */
-    private fun answer(q: String) {
-        val sum = Calc.solve(q.trim()) ?: return searchWeb(q)
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Answer", sum))
-        toast("Copied $sum")
-    }
-
     private fun buildDrawer() {
         if (drawer != null) return
-        val visible = apps.all.filter { it.id !in store.hidden }
-        var shown = visible
-        var kind: String? = null
-        val kinds = visible.associate { it.id to Categories.of(it.id, it.label, try { it.info.applicationInfo.category } catch (_: Exception) { -1 }) }
-        val grid = appGrid({ shown }) { Place.New }
-        val web = TextView(this).apply {
-            textSize = 15f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setTextColor(0xE6FFFFFF.toInt())
-            setPadding(dp(22), dp(6), dp(22), dp(12))
-            visibility = View.GONE
-            setOnClickListener { answer(drawerField?.text.toString()) }
+        val height = (if (root.height > 0) root.height else resources.displayMetrics.heightPixels) - home.paddingTop - home.paddingBottom
+        drawer = Drawer(this, apps.all.filter { it.id !in store.hidden }, height, finds).also {
+            inset(it)
+            it.visibility = View.INVISIBLE
+            root.addView(it, 1, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            it.leaves.prepare()
         }
-        val chips = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipToPadding = false; setPadding(dp(16), 0, dp(16), dp(8)) }
-        val field = EditText(this).apply {
-            hint = "Search apps or type a sum"
-            setTextColor(Color.WHITE)
-            setHintTextColor(0x99FFFFFF.toInt())
-            background = GradientDrawable().apply { setColor(0x26FFFFFF); cornerRadius = dp(14).toFloat() }
-            setPadding(dp(14), dp(12), dp(16), dp(12))
-            textSize = 17f
-            val glass = getDrawable(R.drawable.ic_search)!!.mutate().apply { setBounds(0, 0, dp(20), dp(20)); setTint(0xB3FFFFFF.toInt()) }
-            setCompoundDrawablesRelative(glass, null, null, null)
-            compoundDrawablePadding = dp(10)
-            isSingleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-                override fun afterTextChanged(s: Editable) {
-                    val q = s.toString().trim()
-                    val often = ranked.withIndex().associate { it.value to it.index }
-                    // Names that start with the search come first, then words that do; the most used win ties.
-                    shown = if (q.isEmpty()) visible.filter { kind == null || kinds[it.id] == kind } else visible.filter { it.label.contains(q, true) }.sortedWith(
-                        compareBy({ if (it.label.startsWith(q, true)) 0 else if (it.label.contains(" $q", true)) 1 else 2 }, { often[it.id] ?: Int.MAX_VALUE }),
-                    )
-                    drawerTop?.visibility = if (q.isEmpty() && kind == null) View.VISIBLE else View.GONE
-                    scrubber?.visibility = if (q.isEmpty() && kind == null) View.VISIBLE else View.GONE
-                    web.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
-                    chips.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
-                    web.text = Calc.solve(q)?.let { "= $it   ·   tap to copy" } ?: "Search the web for “$q”"
-                    (grid.adapter as BaseAdapter).notifyDataSetChanged()
-                }
-            })
-            setOnEditorActionListener { _, _, _ ->
-                shown.firstOrNull()?.let { launch(it, null) } ?: answer(text.toString())
-                true
-            }
-        }
-        val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val row = LinearLayout(this)
-        fun fillChips() {
-            row.removeAllViews()
-            for (k in listOf(null) + Categories.ORDER.filter { it in kinds.values }) row.addView(TextView(this).apply {
-                text = k ?: "All"
-                textSize = 14f
-                val on = k == kind
-                setTextColor(if (on) 0xFF121216.toInt() else Color.WHITE)
-                background = GradientDrawable().apply { setColor(if (on) Color.WHITE else 0x26FFFFFF); cornerRadius = dp(17).toFloat() }
-                setPadding(dp(14), dp(7), dp(14), dp(7))
-                setOnClickListener {
-                    kind = k
-                    shown = visible.filter { k == null || kinds[it.id] == k }
-                    top.visibility = if (k == null) View.VISIBLE else View.GONE
-                    scrubber?.visibility = top.visibility
-                    (grid.adapter as BaseAdapter).notifyDataSetChanged()
-                    grid.setSelection(0)
-                    fillChips()
-                }
-            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginEnd = dp(8) })
-        }
-        fillChips()
-        chips.addView(row)
-        val letters = Scrubber(this) { l -> grid.setSelection(visible.indexOfFirst { Scrubber.letter(it.label) == l }.coerceAtLeast(0)) }
-        letters.letters = visible.map { Scrubber.letter(it.label) }.distinct()
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xD9121216.toInt())
-            isClickable = true
-            isFocusableInTouchMode = true
-            visibility = View.INVISIBLE
-            addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(16), dp(12), dp(16), dp(10)) })
-            addView(top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(8), 0, dp(8), 0) })
-            addView(chips, 1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(web, 1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(LinearLayout(context).apply {
-                addView(grid, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-                addView(letters, LinearLayout.LayoutParams(dp(26), MATCH_PARENT))
-                clipChildren = false
-            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        }
-        inset(panel)
-        root.addView(panel, 1, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        drawer = panel
-        drawerField = field
-        drawerGrid = grid
-        drawerTop = top
-        scrubber = letters
-        suggest()
     }
 
-    /** The apps wanted most, in a row above the full list. */
-    private fun suggest() {
-        val top = drawerTop ?: return
-        val used = wanted().take(4)
-        top.removeAllViews()
-        if (used.isEmpty()) return
-        fun heading(s: String) = top.addView(TextView(this).apply {
-            text = s
-            textSize = 13f
-            setTextColor(0x99FFFFFF.toInt())
-            setPadding(dp(12), dp(4), 0, dp(6))
-        })
-        val look = Blocks(this, apps, screen.theme.copy(text = "#FFFFFF", iconSize = 1.0, font = "sans"), this)
-        heading("Suggestions")
-        top.addView(LinearLayout(this).apply {
-            for (i in 0 until 4) addView(
-                used.getOrNull(i)?.let { look.appView(it, null, labels = true) } ?: View(context), LinearLayout.LayoutParams(0, dp(94), 1f),
-            )
-        })
-        heading("All apps")
+    private val finder = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var look: (() -> Unit)? = null
+    private val looker = Runnable { look?.invoke() }
+
+    /** What the drawer shows and finds. */
+    private val finds = object : Drawer.Host {
+        override fun frame(app: App) = Blocks(this@HomeActivity, apps, screen.theme.copy(text = "#FFFFFF", iconSize = 1.0, font = "sans"), this@HomeActivity).docked(app, labels = true).apply {
+            getChildAt(0).setOnLongClickListener { root.hold(Held(Place.New, Item("app", 0, 0, 1, 1, app = app.id), this, anchor)); true }
+        }
+
+        override fun wanted(count: Int) = this@HomeActivity.wanted().take(count)
+        override fun ranks() = ranked.withIndex().associate { it.value to it.index }
+        override fun picks() = store.picks
+        override fun open(app: App, from: View?, query: String) {
+            store.picked(query, app.id)
+            launch(app, from)
+        }
+
+        override fun quick(query: String): List<Hit> {
+            if (query.length < 2) return emptyList()
+            val now = java.time.LocalDateTime.now()
+            val events = Agenda.coming(Agenda.events, now).map { it.second }.filter { Search.fits(query, it.title, it.place) }.take(2).map { e ->
+                val day = e.start.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM"))
+                val time = if (e.allDay) "all day" else android.text.format.DateFormat.getTimeFormat(this@HomeActivity).format(java.util.Date.from(e.start.atZone(java.time.ZoneId.systemDefault()).toInstant()))
+                Hit(e.title, listOf("$day, $time", e.place).filter { it.isNotEmpty() }.joinToString("  ·  "), R.drawable.ic_day) {
+                    val at = e.start.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("content://com.android.calendar/time/$at")))
+                }
+            }
+            val own = OWN.filter { Search.fits(query, it.first, it.second) }.take(1).map { (name, _, go) ->
+                Hit(name, "This launcher", R.drawable.ic_apps) { closeDrawer(); go(this@HomeActivity) }
+            }
+            val places = Search.SETTINGS.filter { Search.fits(query, it.name, it.words) }.sortedBy { if (Search.fits(query, it.name)) 0 else 1 }.take(2).map {
+                Hit(it.name, "Phone settings", R.drawable.ic_settings) { if (!startSafely(Intent(it.action))) startSafely(Intent(Settings.ACTION_SETTINGS)) }
+            }
+            return events + places + own
+        }
+
+        override fun slow(query: String, top: List<App>, then: (List<Hit>) -> Unit) {
+            main.removeCallbacks(looker)
+            if (query.length < 2) return
+            val asked = People.ask(query)
+            look = {
+                finder.execute {
+                    val people = if (!People.allowed(this@HomeActivity)) emptyList() else People.find(this@HomeActivity, asked?.first ?: query).map { p ->
+                        val call = { startSafely(Intent(Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", p.number, null))); Unit }
+                        val write = { startSafely(Intent(Intent.ACTION_SENDTO, android.net.Uri.fromParts("smsto", p.number, null))); Unit }
+                        Hit(p.name, (if (asked?.second == true) "Message " else "Call ") + p.number, p.face ?: R.drawable.ic_person, R.drawable.ic_message to write, if (asked?.second == true) write else call)
+                    }
+                    // Things to do inside the best match, such as a new message.
+                    val doings = top.take(1).flatMap { a -> apps.shortcuts(a).take(2).map { (name, go) -> Hit(name, a.label, apps.icon(a, screen.theme.iconShape), action = go) } }
+                    main.post { if (!isDestroyed) then(people + doings) }
+                }
+            }
+            // Not for every letter of a word that is still being typed.
+            main.postDelayed(looker, 120)
+        }
+
+        override fun elsewhere(query: String): List<Pair<String, () -> Unit>> {
+            val text = android.net.Uri.encode(query)
+            fun view(uri: String) = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+            val away = mutableListOf<Pair<String, () -> Unit>>("Web" to { searchWeb(query) })
+            if (!People.allowed(this@HomeActivity) && !store.offeredPeople) away += "Find people too" to { askForPeople() }
+            if (apps["com.anthropic.claude"] != null) away += "Claude" to { startSafely(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, query).setPackage("com.anthropic.claude")); Unit }
+            away += "Maps" to { startSafely(view("geo:0,0?q=$text")); Unit }
+            if (apps["com.google.android.youtube"] != null) away += "YouTube" to { startSafely(view("https://www.youtube.com/results?search_query=$text").setPackage("com.google.android.youtube")); Unit }
+            away += "Play Store" to { startSafely(view("market://search?q=$text")); Unit }
+            return away
+        }
+
+        override fun copy(text: String) {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Answer", text))
+            toast("Copied $text")
+        }
+    }
+
+    private fun askForPeople() {
+        store.offeredPeople = true
+        requestPermissions(arrayOf(android.Manifest.permission.READ_CONTACTS), PEOPLE_REQUEST)
+    }
+
+    /** What this launcher's own battery use has been, and the way to everyone else's. */
+    private fun powerSheet() {
+        val rows = Rows(this)
+        val p = Power.read(this)
+        rows.section("This launcher")
+        p.lines().forEach { (name, value) -> rows.link(name, value) {} }
+        rows.section("Next to other apps")
+        rows.link("Open Android's battery page", note = "Lists every app's share. Only Android can see the others.") { startSafely(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) }
+        rows.link("Copy these numbers") {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Power use", p.lines().joinToString("\n") { "${it.first}: ${it.second}" }))
+            toast("Copied")
+        }
+        sheet("Power use", rows)
     }
 
     private fun searchWeb(words: String) {
@@ -2087,9 +2116,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             if (d.visibility == View.VISIBLE) {
                 // Ready for next time.
                 d.visibility = View.INVISIBLE
-                drawerField?.text?.clear()
-                drawerGrid?.setSelection(0)
-                suggest()
+                d.reset()
             }
             return
         }
@@ -2099,9 +2126,11 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     private fun openDrawer(search: Boolean) {
+        if (drawerOpen.target == 0f) cameToSearch = search
         buildDrawer()
+        Agenda.refresh(this)
         drawerOpen.animateTo(1f)
-        if (search) drawerField?.let { f ->
+        if (search) drawer?.field?.let { f ->
             f.post {
                 f.requestFocus()
                 getSystemService(InputMethodManager::class.java).showSoftInput(f, 0)
@@ -2127,10 +2156,6 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun dropDrawer() {
         drawer?.let { root.removeView(it) }
         drawer = null
-        drawerField = null
-        drawerGrid = null
-        drawerTop = null
-        scrubber = null
         drawerOpen.snapTo(0f)
     }
 
@@ -2323,6 +2348,10 @@ class HomeActivity : Activity(), Blocks.Actions {
             if (!isDefault()) rows.link("Make this my home screen") { becomeDefault() }
             rows.link("Claude", if (store.apiKey.isEmpty()) "No key" else "On") { claudeSettings() }
             rows.link("Smoothness check", note = "Shows the real frame rate while things move.") { checkSmoothness() }
+            rows.link("Power use", note = "Shows what this launcher costs the battery.") { powerSheet() }
+            rows.toggle("People in search", People.allowed(this), "Finds contacts by name. They stay on the phone.") {
+                if (People.allowed(this)) startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))) else askForPeople()
+            }
             rows.link("Back up", note = "Saves your whole setup to a file, except the API key.") { backUp() }
             rows.link("Restore a backup") { pickBackup() }
             rows.link("Start over", note = "Brings back the iPhone-style screen. Undo reverses it.", danger = true) {
@@ -2438,6 +2467,13 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     /** Android can turn the request down without showing anything, so then its own settings page opens. */
     @Deprecated("Deprecated in Java")
+    /** The phone's own photo picker: recent pictures in a grid, and albums. Only what is picked can be read. File browsing is for phones without it. */
+    private fun pickPicture(request: Int) = try {
+        startActivityForResult(Intent("android.provider.action.PICK_IMAGES").setType("image/*"), request)
+    } catch (_: android.content.ActivityNotFoundException) {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), request)
+    }
+
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         if (widgets.result(request, result)) return
         if (request == BACKUP_REQUEST) {
@@ -2478,6 +2514,19 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private companion object {
         const val HOME_REQUEST = 1
+        const val PEOPLE_REQUEST = 76
+
+        /** How long after the last movement the screen may slow down, in milliseconds. */
+        const val REST = 3000L
+
+        /** This launcher's own places that search can find: name, other words, and what opens. */
+        val OWN: List<Triple<String, String, (HomeActivity) -> Unit>> = listOf(
+            Triple("Launcher settings", "home screen options icons", { it.settings() }),
+            Triple("Focus", "work night mode", { it.focusSheet() }),
+            Triple("Smoothness check", "fps frame rate hz", { it.checkSmoothness() }),
+            Triple("Power use", "battery launcher", { it.powerSheet() }),
+            Triple("Rearrange the home screen", "edit move widgets", { it.edit(true) }),
+        )
 
         /** Raise to give existing phones a redesign made from what is on their screen. */
         const val DESIGN = 4

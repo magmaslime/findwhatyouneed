@@ -107,6 +107,23 @@ class Store(context: Context) {
         l.substringAfterLast(' ').toLongOrNull()?.let { Opened(l.substringBeforeLast(' '), it) }
     }
 
+    /** What was opened for each search, so that the same letters find it first next time. */
+    val picks: Map<String, String>
+        get() = read("picks")?.let { o -> o.keys().asSequence().associateWith { o.optString(it) } }.orEmpty()
+
+    fun picked(query: String, id: String) {
+        val q = Search.plain(query)
+        if (q.isEmpty() || q.length > 30) return
+        // The newest go last, and the oldest are forgotten.
+        val new = (picks - q).entries.map { it.key to it.value }.takeLast(99) + (q to id)
+        prefs.edit().putString("picks", JSONObject().also { o -> new.forEach { (k, v) -> o.put(k, v) } }.toString()).apply()
+    }
+
+    /** Whether the search has offered to include people. */
+    var offeredPeople: Boolean
+        get() = prefs.getBoolean("offeredPeople", false)
+        set(v) = prefs.edit().putBoolean("offeredPeople", v).apply()
+
     /** Kept out of the app list, and out of suggestions. */
     var hidden: Set<String>
         get() = prefs.getStringSet("hidden", null).orEmpty().toSet()

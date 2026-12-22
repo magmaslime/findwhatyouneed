@@ -11,6 +11,9 @@
     <!-- Asked for only when the brief is tapped: the next events -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
 
+    <!-- Asked for only when search is told to find people -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
     <!-- Only works once the user allows it in Android's settings: suggestions based on all app use -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"

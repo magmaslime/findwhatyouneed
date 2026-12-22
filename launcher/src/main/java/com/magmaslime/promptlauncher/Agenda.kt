@@ -54,11 +54,33 @@ object Agenda {
         views.forEach { it.invalidate() }
     }
 
+    @Volatile private var changed = false
+    private var watching: Context? = null
+
+    /** On coming home: reads the calendar again only if it changed, or it has been a while. */
+    fun wake() {
+        if (watching == null || changed || System.currentTimeMillis() - at !in 0..1_800_000) forget()
+    }
+
+    private fun watch(app: Context) {
+        if (watching === app) return
+        try {
+            app.contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, object : android.database.ContentObserver(null) {
+                override fun onChange(self: Boolean) { changed = true }
+            })
+            watching = app
+        } catch (_: Exception) {
+            // Then it is simply read every time.
+        }
+    }
+
     fun refresh(c: Context) {
         val now = System.currentTimeMillis()
         if (!allowed(c) || now - at in 0..60_000) return
         at = now
         val app = c.applicationContext
+        watch(app)
+        changed = false
         thread {
             val got = try { read(app) } catch (_: Exception) { null }
             Handler(Looper.getMainLooper()).post {

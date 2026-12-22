@@ -51,20 +51,32 @@ class Usage(private val context: Context, private val store: Store) {
         emptyMap()
     }
 
-    private fun events(now: Long): List<Opened> = try {
-        val found = mutableListOf<Opened>()
-        val events = context.getSystemService(UsageStatsManager::class.java).queryEvents(now - 10 * DAY, now)
+    private val found = ArrayList<Opened>()
+    private var last = ""
+
+    /** When the last event that was read happened. Ten days are read once; after that only what is new. */
+    private var readTo = 0L
+
+    @Synchronized private fun events(now: Long): List<Opened> = try {
+        if (readTo > now) {
+            // The clock was set back.
+            found.clear()
+            last = ""
+            readTo = 0
+        }
+        found.removeAll { it.at < now - 10 * DAY }
+        val events = context.getSystemService(UsageStatsManager::class.java).queryEvents(maxOf(now - 10 * DAY, readTo + 1), now)
         val e = UsageEvents.Event()
-        var last = ""
         while (events.hasNextEvent()) {
             events.getNextEvent(e)
+            readTo = maxOf(readTo, e.timeStamp)
             @Suppress("DEPRECATION")
             if (e.eventType != UsageEvents.Event.MOVE_TO_FOREGROUND) continue
             // Moving between screens of one app is still one visit.
             if (e.packageName != last) found += Opened(e.packageName, e.timeStamp)
             last = e.packageName
         }
-        found
+        found.toList()
     } catch (_: Exception) {
         emptyList()
     }

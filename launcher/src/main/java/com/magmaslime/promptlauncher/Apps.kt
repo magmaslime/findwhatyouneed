@@ -93,9 +93,13 @@ class Apps(private val context: Context) {
         service.startMainActivity(app.component, Process.myUserHandle(), null, options)
     }
 
+    private var drawn: Pair<List<App>, String>? = null
+
     /** Draws every icon ahead of time so scrolling never has to wait for one. */
     fun preload(shape: String) {
         val list = all
+        if (drawn == list to shape && icons.isNotEmpty()) return
+        drawn = list to shape
         thread(priority = Thread.MIN_PRIORITY) { for (a in list) icon(a, shape) }
     }
 

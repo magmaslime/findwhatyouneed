@@ -268,6 +268,12 @@ class HomeActivityTest {
         field!!.setText("ch")
         settle()
         assertEquals("ch", field.text.toString())
+        shot("2-search")
+        // Back leaves the search first, then the drawer.
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        assertEquals("", (find { it is EditText } as EditText).text.toString())
+        assertNotNull(find { it is Leaves })
         @Suppress("DEPRECATION") home.onBackPressed()
         settle()
         assertNull(find { it is EditText })
@@ -653,10 +659,130 @@ class HomeActivityTest {
         field.setText("12*12")
         settle()
         shot("14-sum")
-        val line = find { it is TextView && it.text.startsWith("= 144") }!!
-        val (x, y) = centre(line)
+        val (x, y) = centre(text("144")!!)
         touch(x, y)
         assertEquals("144", app.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text)
+    }
+
+    @Test fun drawerSwipesSidewaysAndTheBoxIsLow() {
+        val y = window.height * 0.4f
+        val w = window.width.toFloat()
+        touch(w / 2, window.height * 0.7f, w / 2, window.height * 0.3f)
+        val d = find { it is Drawer } as Drawer
+        assertTrue(centre(d.field).second > window.height * 0.85f)
+        assertEquals("home is still drawn behind the drawer", View.INVISIBLE, (d.parent as ViewGroup).getChildAt(0).visibility)
+        assertEquals(0, d.leaves.current)
+        touch(w * 0.9f, y, w * 0.2f, y)
+        assertEquals(1, d.leaves.current)
+        shot("14-second")
+        touch(w * 0.9f, y, w * 0.2f, y)
+        assertEquals(2, d.leaves.current)
+        touch(w * 0.1f, y, w * 0.8f, y)
+        assertEquals(1, d.leaves.current)
+        touch(w * 0.1f, y, w * 0.8f, y)
+        assertNotNull(find { it is Drawer })
+        // Past the first page is home.
+        touch(w * 0.1f, y, w * 0.9f, y)
+        assertNull(find { it is Drawer })
+        assertNotNull(described("Chess"))
+    }
+
+    /** One person, found by any part of the name. */
+    class FakeContacts : android.content.ContentProvider() {
+        override fun onCreate() = true
+        override fun query(u: android.net.Uri, what: Array<String>?, s: String?, a: Array<String>?, o: String?) = android.database.MatrixCursor(what).also {
+            if ("mum tanaka".contains(u.lastPathSegment!!.lowercase())) it.addRow(arrayOf(7L, "Mum Tanaka", "+81 90 0000 0000", null))
+        }
+        override fun getType(u: android.net.Uri): String? = null
+        override fun insert(u: android.net.Uri, v: android.content.ContentValues?): android.net.Uri? = null
+        override fun delete(u: android.net.Uri, s: String?, a: Array<String>?) = 0
+        override fun update(u: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
+    }
+
+    @Test fun searchFindsPeopleSettingsAndLearns() {
+        shadowOf(app).grantPermissions(android.Manifest.permission.READ_CONTACTS)
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("com.android.contacts", FakeContacts())
+        touch(window.width / 2f, window.height * 0.3f, window.width / 2f, window.height * 0.7f)
+        shot("2-suggestions")
+        val field = find { it is EditText } as EditText
+        fun type(s: String) {
+            field.setText(s)
+            settle()
+        }
+        type("text mum")
+        repeat(50) { if (text("Mum Tanaka") == null) { Thread.sleep(20); settle() } }
+        shot("2-people")
+        press("Mum Tanaka")
+        assertEquals("smsto:%2B81%2090%200000%200000", shadowOf(app).nextStartedActivity.dataString)
+        type("bright")
+        shot("2-settings")
+        press("Display")
+        assertEquals("android.settings.DISPLAY_SETTINGS", shadowOf(app).nextStartedActivity.action)
+        type("5 km")
+        assertNotNull(text("3.107 mi"))
+        shot("2-units")
+        type("c")
+        shot("2-many")
+        val row = find { it.contentDescription == "Clock" && it.parent.parent is android.widget.LinearLayout }!!
+        val (x, y) = centre(row)
+        touch(x, y)
+        assertEquals("app.clock", store().picks["c"])
+        assertEquals("app.clock", Search.rank("c", names.map { Search.Entry("app.${it.lowercase()}", it) }, emptyMap(), store().picks).first())
+    }
+
+    @Test fun powerUseIsShown() {
+        more("Settings")
+        tap("Power use")
+        assertNotNull(text("Processor time"))
+        shot("18-power")
+    }
+
+    @Test fun fastScreenOnlyAroundTouches() {
+        relaunchCalm()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(10))
+        assertEquals("the fast screen was not let go", 0f, home.window.attributes.preferredRefreshRate, 0f)
+        touch(window.width * 0.5f, window.height * 0.5f, window.width * 0.45f, window.height * 0.5f)
+        assertTrue("a touch did not ask for the fast screen", home.window.attributes.preferredRefreshRate > 0f)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(10))
+        assertEquals(0f, home.window.attributes.preferredRefreshRate, 0f)
+    }
+
+    @Test fun photosComeFromThePhotoPicker() {
+        Weather.places = "http://127.0.0.1:1"
+        store().save(Layout(Theme(), listOf(Page(4, 6, listOf(Item("photo", 0, 0, 2, 2)))), emptyList(), emptyMap()), null)
+        controller.destroy()
+        launch()
+        press("Photo")
+        assertEquals("android.provider.action.PICK_IMAGES", shadowOf(home).nextStartedActivityForResult.intent.action)
+    }
+
+    @Test fun drawerWithAFullPhone() {
+        val service = shadowOf(app.getSystemService(LauncherApps::class.java))
+        val starts = listOf("Al", "Bo", "Ca", "Do", "Ex", "Fi", "Go", "Ho", "In", "Jo", "Ki", "Li", "Mo", "No", "Op", "Pa", "Qu", "Re", "Sa", "To", "Um", "Vi", "Wa", "Xi", "Yo", "Zu")
+        for (i in 0 until 130) service.addActivity(Process.myUserHandle(), Shadow.newInstanceOf(LauncherActivityInfo::class.java).also { Shadow.extract<FakeInfo>(it).name = starts[i % 26] + "app" + "abcdefg"[i / 26] })
+        controller.destroy()
+        launch()
+        val w = window.width.toFloat()
+        touch(w / 2, window.height * 0.7f, w / 2, window.height * 0.3f)
+        val d = find { it is Drawer } as Drawer
+        fun views(v: View): Int = 1 + if (v is ViewGroup) (0 until v.childCount).sumOf { views(v.getChildAt(it)) } else 0
+        // Only pages next to the one in view exist, so opening stays quick with many apps.
+        assertEquals(2, d.leaves.childCount)
+        shot("10-full")
+        val s = find { it is Scrubber } as Scrubber
+        assertEquals(26, s.letters.size)
+        val p = IntArray(2)
+        s.getLocationInWindow(p)
+        val step = minOf(26 * home.resources.displayMetrics.density, (s.width - 24 * home.resources.displayMetrics.density) / 26)
+        val x = p[0] + (s.width - step * 26) / 2 + step * (s.letters.indexOf("T") + 0.5f)
+        val t = SystemClock.uptimeMillis()
+        window.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, p[1] + s.height / 2f, 0))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200))
+        assertTrue(d.leaves.pages[d.leaves.current].any { it.label.startsWith("T") })
+        shot("10-letters")
+        window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, p[1] + s.height / 2f, 0))
+        settle()
+        assertTrue(views(d) < 900)
     }
 
     @Test fun dragToDockAndToANewPage() {
@@ -739,13 +865,16 @@ class HomeActivityTest {
         touch(x, window.height * 0.7f, x, window.height * 0.3f)
         val s = find { it is Scrubber } as Scrubber
         assertEquals(listOf("B", "C", "M", "N", "P", "R"), s.letters)
-        val grid = find { it is android.widget.GridView }!!
+        val grid = find { it is Leaves }!!
+        assertNotNull(find(grid) { it.contentDescription == "Racer" })
         assertNull(find(grid) { it.contentDescription == "Chess" })
         shot("10-drawer")
         val field = find { it is EditText } as EditText
         field.setText("zzz")
         settle()
-        assertNotNull(text("Search the web for “zzz”"))
+        assertNotNull(text("Nothing here for “zzz”. Look elsewhere:"))
+        press("Web")
+        assertEquals("zzz", shadowOf(app).nextStartedActivity.getStringExtra("query"))
     }
 
     @Test fun widgetsAndShortcutsSurviveAMissingApp() {
@@ -767,12 +896,31 @@ class HomeActivityTest {
         assertEquals(mapOf("a.b/a.b.Main" to "one", "c.d/c.d.Main" to "two"), IconPack.read(xml))
     }
 
+    @Test fun appHistoryIsReadOnceAndThenOnlyWhatIsNew() {
+        val now = System.currentTimeMillis()
+        val stats = shadowOf(app.getSystemService(android.app.usage.UsageStatsManager::class.java))
+        shadowOf(app.getSystemService(android.app.AppOpsManager::class.java)).setMode(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, android.app.AppOpsManager.MODE_ALLOWED)
+        fun opened(id: String, ago: Long) = stats.addEvent(id, now - ago, android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND)
+        opened("app.chess", 90_000)
+        opened("app.maps", 80_000)
+        opened("app.chess", 70_000)
+        val u = Usage(app, store())
+        assertEquals(listOf("app.chess", "app.maps"), u.rank(now - 60_000))
+        opened("app.maps", 50_000)
+        opened("app.mail", 40_000)
+        opened("app.maps", 30_000)
+        val again = u.rank(now)
+        assertEquals(Usage(app, store()).rank(now), again)
+        assertEquals("app.maps", again.first())
+    }
+
     @Test fun dragFromAllApps() {
+        val to = cell(2, 4)
         val x = window.width / 2f
         touch(x, window.height * 0.7f, x, window.height * 0.3f)
         settle()
-        val grid = find { it is android.widget.GridView }!!
-        drag(centre(find(grid) { it.contentDescription == "Racer" }!!.tag as View), cell(2, 4), hold = 700, rest = 600)
+        val grid = find { it is Leaves }!!
+        drag(centre(find(grid) { it.contentDescription == "Racer" }!!.tag as View), to, hold = 700, rest = 600)
         assertEquals(2, items().first { it.app == "app.racer" }.x)
         assertNull("the drawer stayed open", find { it is EditText })
     }
