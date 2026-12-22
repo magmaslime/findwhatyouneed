@@ -379,14 +379,15 @@ class HomeActivityTest {
         val all = names.map { "app.${it.lowercase()}" }
         val start = Layout(
             Theme(iconShape = "rounded", labels = false),
-            listOf(Page(4, 6, listOf(Item("weather", 0, 0, 2, 2), Item("rings", 2, 0, 2, 2), Item("folder", 0, 2, 1, 1, text = "Big", apps = all), Item("countdown", 2, 2, 2, 2), Item("breathe", 2, 4, 2, 2)))),
+            listOf(Page(4, 6, listOf(Item("stack", 0, 0, 2, 2, cards = listOf("weather", "calendar")), Item("rings", 2, 0, 2, 2), Item("folder", 0, 2, 1, 1, text = "Big", apps = all), Item("countdown", 2, 2, 2, 2), Item("breathe", 2, 4, 2, 2)))),
             emptyList(), mapOf("swipeUp" to "drawer"),
         )
         store().save(start, null)
         store().design = 1
         controller.destroy()
         launch()
-        assertEquals(2, saved().pages.size)
+        assertEquals(listOf(1, 2), saved().pages.indices.drop(1))
+        assertEquals("calendar", items(1)[0].type)
         val stack = find { it is StackView } as StackView
         val (x, y) = centre(stack)
         touch(x, y + 60, x, y - 160)
@@ -405,9 +406,59 @@ class HomeActivityTest {
 
         touch(window.width * 0.9f, fy, window.width * 0.1f, fy)
         shot("14-today")
-        press("Brief")
+        press("Calendar")
         assertNotNull(shadowOf(home).lastRequestedPermission)
     }
+
+    /** Answers like the phone's calendar storage. */
+    class FakeCalendar : android.content.ContentProvider() {
+        override fun onCreate() = true
+        override fun query(u: android.net.Uri, what: Array<String>?, s: String?, a: Array<String>?, o: String?): android.database.Cursor {
+            val c = android.database.MatrixCursor(what)
+            val zone = java.time.ZoneId.systemDefault()
+            val today = java.time.LocalDate.now()
+            fun add(title: String, place: String?, day: Long, from: Int, to: Int, colour: Int) {
+                fun ms(h: Int) = today.plusDays(day).atTime(h, 30).atZone(zone).toInstant().toEpochMilli()
+                c.addRow(arrayOf(title, place, ms(from), ms(to), 0, colour))
+            }
+            val utc = today.plusDays(2).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+            add("Design review with everybody", "Shibuya", 0, 22, 23, 0x0A84FF)
+            add("Dentist", null, 1, 10, 11, 0x30D158)
+            add("Gym", "Ebisu", 1, 18, 19, 0xFF9F0A)
+            c.addRow(arrayOf("Christmas", null, utc, utc + 86_400_000, 1, 0xFF453A))
+            return c
+        }
+        override fun getType(u: android.net.Uri) = null
+        override fun insert(u: android.net.Uri, v: android.content.ContentValues?) = null
+        override fun delete(u: android.net.Uri, s: String?, a: Array<String>?) = 0
+        override fun update(u: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
+    }
+
+    private fun calendarScreens(name: String) {
+        shadowOf(app).grantPermissions(android.Manifest.permission.READ_CALENDAR)
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("com.android.calendar", FakeCalendar())
+        weather("Tokyo", 1)
+        val first = Layout(Theme(iconShape = "rounded", labels = false, text = "#FFFFFF"), listOf(Page(4, 6, listOf(Item("weather", 0, 0, 2, 2), Item("calendar", 2, 0, 2, 2), Item("calendar", 0, 2, 4, 4))), Page(4, 6, listOf(Item("calendar", 0, 0, 4, 2), Item("screentime", 0, 2, 2, 2), Item("countdown", 2, 2, 2, 2), Item("controls", 0, 4, 4, 1)))), listOf("app.phone"), emptyMap())
+        store().save(first, null)
+        controller.destroy()
+        launch()
+        fun draw() = window.draw(Canvas(Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)))
+        // Cards ask for events when they are drawn.
+        repeat(50) { if (Agenda.events.isEmpty()) { draw(); Thread.sleep(20); settle() } }
+        draw()
+        assertEquals(4, Agenda.events.size)
+        assertTrue(described("Calendar")!!.let { v -> find(v) { it is CalendarTile }!!.contentDescription.contains("Design review") })
+        shot("$name-sizes")
+        goRight()
+        settle()
+        shot("$name-today")
+    }
+
+    @Test fun calendarShowsEvents() = calendarScreens("15-day")
+
+    @Test @Config(qualifiers = "+night") fun calendarAtNight() = calendarScreens("15-night")
+
+    private fun goLeft() = touch(window.width * 0.1f, window.height * 0.5f, window.width * 0.9f, window.height * 0.5f)
 
     @Test fun drawerHasKindsAndSums() {
         touch(window.width / 2f, window.height * 0.7f, window.width / 2f, window.height * 0.2f)
@@ -651,6 +702,11 @@ class HomeActivityTest {
         settle()
         settle()
         shot("9-custom-2")
+        goRight()
+        settle()
+        shot("9-custom-3")
+        goLeft()
+        settle()
         val (x, y) = centre(described("Japan")!!)
         touch(x, y)
         settle()

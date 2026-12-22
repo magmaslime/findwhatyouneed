@@ -126,7 +126,7 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
         val top = (height - h) / 2
         card.set(0f, top, width.toFloat(), top + h)
         paint.color = tint
-        canvas.drawRoundRect(card, 28 * unit, 28 * unit, paint)
+        canvas.drawRoundRect(card, context.corner(h), context.corner(h), paint)
 
         val pad = 12 * unit
         val side = h - 2 * pad

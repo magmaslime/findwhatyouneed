@@ -78,17 +78,17 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "stack" -> StackView(
                 context, item.cards.map { build(Item(it, 0, 0, item.w, item.h)).apply { setPadding(0, 0, 0, 0) } }, (stacks["${item.cards}"] ?: 0).coerceIn(item.cards.indices), Color.parseColor(theme.text),
             ) { stacks["${item.cards}"] = it }
-            "brief" -> BriefCard(context).tap { actions.touched(item) }
+            "brief" -> sized(BriefCard(context), "Brief", item).tap { actions.touched(item) }
             "screentime" -> tile(ScreenTimeTile(context, actions.usage) { apps[it]?.label }, "Screen time", item, emptyList()).tap { actions.touched(item) }
             "breathe" -> tile(BreatheTile(context), "Breathe", item, emptyList())
             "countdown" -> tile(CountdownTile(context, item.text, item.format), "Countdown", item, emptyList()).tap { actions.touched(item) }
-            "photo" -> PhotoTile(context, item.text).let { if (item.w == item.h) tile(it, "Photo", item, emptyList()) else it }.tap { actions.touched(item) }
+            "photo" -> PhotoTile(context, item.text).let { sized(it, "Photo", item) }.tap { actions.touched(item) }
             "controls" -> ControlsBar(context) { actions.control(it) }
             "widget" -> actions.widget(item.widget ?: 0)
             "shortcut" -> apps[item.app.orEmpty()]?.let { shortcut(it, item) } ?: View(context)
             "list" -> list(item)
             "clock" -> clock(item, "h:mm", "HH:mm", 96)
-            "calendar" -> tile(CalendarTile(context, Color.parseColor(theme.accent)), "Calendar", item, CALENDARS)
+            "calendar" -> sized(CalendarTile(context, Color.parseColor(theme.accent)), "Calendar", item).tap { actions.touched(Item("calendar", 0, 0, 1, 1)) }
             "analog" -> tile(ClockTile(context), "Clock", item, CLOCKS)
             "date" -> clock(item, "EEEE d MMMM", "EEEE d MMMM", 28)
             "battery" -> Battery(context).also { style(it, item, 40) }
@@ -99,8 +99,8 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             else -> View(context)
         }
         return FrameLayout(context).apply {
-            val gap = dp(if (item.type == "app") 0 else 4)
-            setPadding(gap, gap, gap, gap)
+            val gap = dp(if (item.type == "app") 0 else GAP)
+            setPadding(gap, 0, gap, 0)
             clipChildren = false
             clipToPadding = false
             // Pills paint their own background.
@@ -295,7 +295,6 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     private fun tile(view: View, words: String, item: Item, opens: List<String>) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
-        setPadding(dp(8), dp(4), dp(8), dp(4))
         contentDescription = words
         tag = view
         addView(capped(view, Int.MAX_VALUE, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -304,6 +303,24 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) },
         )
         opens.firstNotNullOfOrNull { apps[it] }?.let { app -> tap { actions.open(app, view) } }
+    }
+
+    /** A card of any size, keeping the proportions of square tiles put side by side so that edges line up. */
+    private fun sized(view: View, words: String, item: Item): View {
+        if (item.w == item.h && item.w <= 2) return tile(view, words, item, emptyList())
+        val box = object : FrameLayout(context) {
+            override fun onMeasure(w: Int, h: Int) {
+                val gutter = 2 * dp(GAP)
+                val one = (MeasureSpec.getSize(w) + gutter) / item.w
+                val tall = minOf(one * item.h - gutter, MeasureSpec.getSize(h))
+                view.layoutParams.height = tall
+                super.onMeasure(w, h)
+            }
+        }
+        box.contentDescription = words
+        box.tag = view
+        box.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER_VERTICAL))
+        return box
     }
 
     private fun list(item: Item) = LinearLayout(context).apply {
@@ -352,7 +369,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 }
                 setPadding(dp(7), dp(7), dp(7), dp(7))
                 val across = if (big || inside.size > 4) 3 else 2
-                if (big) (background as GradientDrawable).cornerRadius = dp(26).toFloat()
+                if (big) (background as GradientDrawable).cornerRadius = context.corner(Float.MAX_VALUE)
                 repeat(across) { row ->
                     addView(LinearLayout(context).apply {
                         repeat(across) { col ->
@@ -379,7 +396,6 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 }
             }
             val side = if (big) Int.MAX_VALUE else dp((58 * theme.iconSize).toInt()) * minOf(item.w, item.h)
-            if (big) setPadding(dp(8), dp(4), dp(8), dp(4))
             addView(capped(grid, side, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             if (theme.labels) addView(
                 name(item.text ?: "Folder", item, 11).also { it.gravity = Gravity.CENTER },
@@ -417,7 +433,8 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     }
 
     private companion object {
-        val CALENDARS = listOf("com.samsung.android.calendar", "com.google.android.calendar")
+        /** Half the space between two cards, in dp. */
+        const val GAP = 6
         val CLOCKS = listOf("com.sec.android.app.clockpackage", "com.google.android.deskclock")
         val PILLS = setOf("ask", "search", "drawer")
         val GREY = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })

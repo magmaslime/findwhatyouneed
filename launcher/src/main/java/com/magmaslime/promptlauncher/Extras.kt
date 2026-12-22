@@ -38,63 +38,26 @@ import kotlin.math.sin
 private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 private val work = Executors.newSingleThreadExecutor { Thread(it).apply { priority = Thread.MIN_PRIORITY } }
 
-/** Draws [words] left aligned, shortened to [room]. */
-private fun Canvas.fit(words: String, x: Float, y: Float, room: Float, paint: Paint) {
-    val s = if (paint.measureText(words) <= room) words else words.take(paint.breakText(words, true, room - paint.measureText("…"), null)).trimEnd() + "…"
-    drawText(s, x, y, paint)
-}
-
 /** The day in a few lines: a greeting, what's next in the calendar, and the weather. */
 @SuppressLint("ViewConstructor")
 class BriefCard(context: Context) : Tile(context, 60_000) {
-    private var next: String? = null
-    private var after: String? = null
-    private var asked = 0L
     private val unit = resources.displayMetrics.density
 
     init {
         Weather.attach(this)
-    }
-
-    private val allowed get() = context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
-
-    private fun load() {
-        val now = System.currentTimeMillis()
-        if (!allowed || now - asked < 60_000) return
-        asked = now
-        work.execute {
-            val found = try {
-                val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().appendPath("$now").appendPath("${now + 7 * 86_400_000L}").build()
-                val what = arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.ALL_DAY)
-                context.contentResolver.query(uri, what, "visible=1", null, "begin ASC")?.use { c ->
-                    generateSequence { if (c.moveToNext()) c else null }.take(2).map { line(it.getString(0).orEmpty(), it.getLong(1), it.getInt(2) == 1) }.toList()
-                }
-            } catch (_: Exception) {
-                null
-            }.orEmpty()
-            post {
-                next = found.getOrNull(0) ?: "Nothing planned this week"
-                after = found.getOrNull(1)
-                invalidate()
-            }
-        }
-    }
-
-    private fun line(title: String, at: Long, allDay: Boolean): String {
-        val day = SimpleDateFormat("yyyyDDD", Locale.US).apply { if (allDay) timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(Date(at))
-        val today = SimpleDateFormat("yyyyDDD", Locale.US).format(Date())
-        val time = if (allDay) "" else DateFormat.getTimeFormat(context).format(Date(at))
-        val name = if (day <= today) "" else SimpleDateFormat("EEE", Locale.getDefault()).format(Date(at))
-        return listOf(name, time).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { "Today" } + "  " + title
+        Agenda.attach(this)
     }
 
     override fun onDraw(canvas: Canvas) {
-        load()
+        Agenda.refresh(context)
+        val p = Palette.of(context)
+        val allowed = Agenda.allowed(context)
+        val now = java.time.LocalDateTime.now()
+        val lines = Agenda.coming(Agenda.events, now).take(2).map { (d, e) -> "${e.title}, ${Agenda.time(context, d, e, now)}" }
         val w = width.toFloat()
         val h = height.toFloat()
-        paint.color = 0xE61C1C1E.toInt()
-        canvas.drawRoundRect(0f, 0f, w, h, 30 * unit, 30 * unit, paint)
-        val pad = 22 * unit
+        card(canvas, p.card)
+        val pad = 16 * unit
         fun line(words: String, part: Float, size: Float, colour: Int, face: Typeface = medium) {
             paint.color = colour
             paint.typeface = face
@@ -108,12 +71,11 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
             in 18..22 -> "Good evening"
             else -> "Still up?"
         }
-        line(hello, 0.27f, 25f, Color.WHITE)
-        val grey = 0xB3FFFFFF.toInt()
-        line(if (allowed) next ?: "…" else "Tap to show your calendar", 0.5f, 16f, Color.WHITE)
-        line(after ?: if (allowed) "" else "Your next events appear here", 0.65f, 14f, grey, Typeface.DEFAULT)
+        line(hello, 0.27f, 25f, p.text)
+        line(if (allowed) lines.getOrNull(0) ?: if (Agenda.loaded) "Nothing planned for the next week" else "" else "Tap to show your calendar", 0.5f, 16f, p.text)
+        line(lines.getOrNull(1) ?: if (allowed) "" else "Your next events appear here", 0.65f, 14f, p.faint, Typeface.DEFAULT)
         val n = Weather.now
-        line(if (n == null) "" else "${n.degrees}° ${n.words} in ${n.city}, high of ${n.high}°", 0.86f, 14f, 0xFF64D2FF.toInt())
+        line(if (n == null) "" else "${n.degrees}° ${n.words} in ${n.city}, high of ${n.high}°", 0.86f, 14f, p.faint)
         contentDescription = "Brief"
     }
 }
@@ -134,7 +96,8 @@ class ScreenTimeTile(context: Context, private val usage: Usage, private val nam
                 post { today = t; invalidate() }
             }
         }
-        card(canvas, 0xFF1C1C1E.toInt())
+        val p = Palette.of(context)
+        card(canvas, p.card)
         val s = width.toFloat()
         fun text(words: String, size: Float, x: Float, y: Float, colour: Int, face: Typeface = medium) {
             paint.color = colour
@@ -143,19 +106,19 @@ class ScreenTimeTile(context: Context, private val usage: Usage, private val nam
             canvas.fit(words, s * x, s * y, s * (0.89f - x), paint)
         }
         val list = today
-        text("Screen time", 0.08f, 0.11f, 0.18f, 0x99FFFFFF.toInt())
+        text("Screen time", 0.08f, 0.11f, 0.18f, p.faint)
         if (!open) {
-            text("Tap to allow", 0.1f, 0.11f, 0.38f, Color.WHITE)
+            text("Tap to allow", 0.1f, 0.11f, 0.38f, p.text)
             return
         }
         fun time(ms: Long) = (ms / 60_000).let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" }
-        text(time(list.orEmpty().sumOf { it.second }), 0.17f, 0.11f, 0.38f, Color.WHITE)
+        text(time(list.orEmpty().sumOf { it.second }), 0.17f, 0.11f, 0.38f, p.text)
         val top = list.orEmpty().take(3)
         val most = top.firstOrNull()?.second ?: 1
         val colours = listOf(0xFF0A84FF.toInt(), 0xFF30D158.toInt(), 0xFFFF9F0A.toInt())
         top.forEachIndexed { i, (app, ms) ->
             val y = 0.52f + i * 0.155f
-            text(app, 0.068f, 0.11f, y, 0xE6FFFFFF.toInt())
+            text(app, 0.068f, 0.11f, y, p.text)
             paint.color = colours[i]
             canvas.drawRoundRect(s * 0.11f, s * (y + 0.028f), s * (0.11f + 0.78f * (ms.toFloat() / most).coerceIn(0.04f, 1f)), s * (y + 0.056f), s, s, paint)
         }
@@ -321,17 +284,19 @@ class ControlsBar(context: Context, private val onPress: (String) -> Unit) : Vie
     override fun onDraw(canvas: Canvas) {
         val h = minOf(height.toFloat(), 88 * unit)
         val y = height / 2f
-        paint.color = 0xE61C1C1E.toInt()
-        canvas.drawRoundRect(0f, y - h / 2, width.toFloat(), y + h / 2, 30 * unit, 30 * unit, paint)
+        val p = Palette.of(context)
+        val corner = context.corner(h)
+        paint.color = p.card
+        canvas.drawRoundRect(0f, y - h / 2, width.toFloat(), y + h / 2, corner, corner, paint)
         val r = h * 0.33f
         icons.forEachIndexed { i, d ->
             val lit = i == 0 && torch
-            paint.color = if (lit) Color.WHITE else 0x2EFFFFFF
+            paint.color = if (lit) 0xFFFFD60A.toInt() else p.fill
             canvas.drawCircle(centre(i), y, r, paint)
             val s = (r * 0.48f).toInt()
             val x = centre(i).toInt()
             d.setBounds(x - s, y.toInt() - s, x + s, y.toInt() + s)
-            d.setTint(if (lit) 0xFF1C1C1E.toInt() else Color.WHITE)
+            d.setTint(if (lit) 0xFF1C1C1E.toInt() else p.text)
             d.draw(canvas)
         }
     }

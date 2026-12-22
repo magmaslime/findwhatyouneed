@@ -2,6 +2,7 @@ package com.magmaslime.promptlauncher
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -35,6 +36,11 @@ abstract class Tile(context: Context, private val every: Long) : View(context) {
         if (visible) tick.run()
     }
 
+    override fun onConfigurationChanged(c: Configuration?) {
+        super.onConfigurationChanged(c)
+        invalidate()
+    }
+
     override fun onDetachedFromWindow() {
         removeCallbacks(tick)
         super.onDetachedFromWindow()
@@ -43,32 +49,30 @@ abstract class Tile(context: Context, private val every: Long) : View(context) {
     protected fun card(canvas: Canvas, colour: Int) {
         paint.style = Paint.Style.FILL
         paint.color = colour
-        val s = width.toFloat()
-        canvas.drawRoundRect(0f, 0f, s, height.toFloat(), s * 0.15f, s * 0.15f, paint)
+        val r = context.corner(minOf(width, height).toFloat())
+        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
     }
 }
 
-/** Weekday in the accent colour over a big day number. */
-@SuppressLint("ViewConstructor")
-class CalendarTile(context: Context, private val accent: Int) : Tile(context, 60_000) {
-    override fun onDraw(canvas: Canvas) {
-        card(canvas, Color.WHITE)
-        val s = width.toFloat()
-        val now = Date()
-        fun text(words: String, size: Float, y: Float, colour: Int, face: Typeface) {
-            paint.color = colour
-            paint.typeface = face
-            paint.textSize = s * size
-            // Long names in some languages shrink to fit.
-            val w = paint.measureText(words)
-            if (w > s * 0.8f) paint.textSize *= s * 0.8f / w
-            canvas.drawText(words, s * 0.11f, s * y, paint)
-        }
-        val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        text(SimpleDateFormat("EEEE", Locale.getDefault()).format(now).uppercase(), 0.095f, 0.2f, accent, medium)
-        text(SimpleDateFormat("d", Locale.getDefault()).format(now), 0.36f, 0.53f, Color.BLACK, Typeface.create("sans-serif", Typeface.NORMAL))
-        text(SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(now), 0.1f, 0.87f, 0xFF8E8E93.toInt(), medium)
+/** Every card has the corners the phone gives its own widgets; only small previews have tighter ones. */
+fun Context.corner(side: Float): Float {
+    val own = if (android.os.Build.VERSION.SDK_INT >= 31) resources.getDimension(android.R.dimen.system_app_widget_background_radius) else 0f
+    return minOf(if (own > 0) own else 28 * resources.displayMetrics.density, side * 0.32f)
+}
+
+/** One set of colours for all cards, light or dark along with the phone. */
+class Palette(val card: Int, val text: Int, val faint: Int, val fill: Int, val night: Boolean) {
+    companion object {
+        private val DAY = Palette(0xFFFFFFFF.toInt(), 0xFF1C1C1E.toInt(), 0xFF6C6C70.toInt(), 0x14000000, false)
+        private val NIGHT = Palette(0xFF1C1C1E.toInt(), 0xFFFFFFFF.toInt(), 0xFFAEAEB2.toInt(), 0x2EFFFFFF, true)
+        fun of(c: Context) = if (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) NIGHT else DAY
     }
+}
+
+/** Draws [words] left aligned, shortened to [room]. */
+fun Canvas.fit(words: String, x: Float, y: Float, room: Float, paint: Paint) {
+    val s = if (paint.measureText(words) <= room) words else words.take(paint.breakText(words, true, (room - paint.measureText("…")).coerceAtLeast(0f), null)).trimEnd() + "…"
+    drawText(s, x, y, paint)
 }
 
 /** A clock face with hands. */
@@ -141,7 +145,7 @@ class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) 
         val size = minOf(100 * w * 0.94f / paint.measureText("00 00"), h * 0.74f)
         paint.textSize = size
         val tall = size * 0.71f
-        val left = w * 0.03f
+        val left = 14 * resources.displayMetrics.density // in line with the icons below
         val small = (h * 0.095f).coerceAtMost(w * 0.06f)
         val base = (h + tall) / 2
         canvas.drawText(hours, left, base, paint)
@@ -199,7 +203,8 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
             return
         }
         text(n.words, 0.085f, 0.77f, "sans-serif-medium")
-        text("H ${n.high}°  L ${n.low}°", 0.085f, 0.88f, "sans-serif-medium")
+        val old = (System.currentTimeMillis() - Weather.at) / 3_600_000
+        text(if (old >= 3) "Updated ${if (old < 48) "$old h" else "${old / 24} days"} ago" else "H ${n.high}°  L ${n.low}°", 0.085f, 0.88f, "sans-serif-medium")
         sky(canvas, s, n)
     }
 
@@ -246,16 +251,17 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
 @SuppressLint("ViewConstructor")
 class RingsTile(context: Context) : Tile(context, 60_000) {
     override fun onDraw(canvas: Canvas) {
-        card(canvas, 0xFF1C1C1E.toInt())
+        val p = Palette.of(context)
+        card(canvas, p.card)
         val s = width.toFloat()
         val battery = (context.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 0).coerceIn(0, 100)
         val c = Calendar.getInstance()
         val day = (c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)) / 1440f
         val year = (c.get(Calendar.DAY_OF_YEAR) - 1 + day) / c.getActualMaximum(Calendar.DAY_OF_YEAR)
         val rings = listOf(
-            Triple("Battery", battery / 100f, if (battery <= 20) 0xFFFF453A.toInt() else 0xFF30D158.toInt()),
-            Triple("Day", day, 0xFFFF9F0A.toInt()),
-            Triple("Year", year, 0xFF64D2FF.toInt()),
+            Triple("Battery", battery / 100f, if (battery <= 20) (if (p.night) 0xFFFF453A else 0xFFD70015).toInt() else (if (p.night) 0xFF30D158 else 0xFF1E7F37).toInt()),
+            Triple("Day", day, (if (p.night) 0xFFFF9F0A else 0xFFB25000).toInt()),
+            Triple("Year", year, (if (p.night) 0xFF64D2FF else 0xFF0071A4).toInt()),
         )
         val x = s / 2
         val y = s * 0.4f
@@ -275,9 +281,9 @@ class RingsTile(context: Context) : Tile(context, 60_000) {
             val at = s * (0.21f + 0.29f * i)
             paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             paint.textSize = s * 0.08f
-            canvas.drawText("${(part * 100).toInt()}%", at, s * 0.85f, paint)
-            paint.color = 0x99FFFFFF.toInt()
-            paint.textSize = s * 0.055f
+            canvas.drawText("${(part * 100).toInt()}%", at, s * 0.845f, paint)
+            paint.color = p.faint
+            paint.textSize = s * 0.064f
             canvas.drawText(name, at, s * 0.925f, paint)
         }
         contentDescription = rings.joinToString { "${it.first} ${(it.second * 100).toInt()}%" }

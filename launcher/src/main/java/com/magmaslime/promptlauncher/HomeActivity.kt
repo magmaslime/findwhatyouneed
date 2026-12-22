@@ -138,7 +138,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             val calm = if (store.design >= 1) old else Preset.calm(old, apps.ids, apps.phone()) ?: old
             store.upgraded = true
             store.design = DESIGN
-            val new = Preset.today(calm)
+            val new = Preset.arrange(calm, ranked)
             if (new != screen) {
                 store.save(new, undoable = screen)
                 screen = new
@@ -197,6 +197,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     override fun onStart() {
         super.onStart()
+        Agenda.forget()
         widgets.start()
         if (Store.changedElsewhere) {
             Store.changedElsewhere = false
@@ -289,7 +290,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             }
             "countdown" -> chooseDate(item)
             "screentime" -> if (!usage.hasAccess()) allow("Turn on Prompt Launcher in the list that opens.", Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-            "brief" -> if (checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            "brief", "calendar" -> if (checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), CALENDAR_REQUEST)
             } else startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}")))
         }
@@ -418,6 +419,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         home.addView(pager, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         views = screen.pages.map { p ->
             PageView(this, p, editing, blocks::build).also {
+                // With half a gutter, cards start 16dp in, like the dock.
                 pager.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).also { l -> l.setMargins(dp(10), dp(6), dp(10), 0) })
             }
         }
@@ -453,7 +455,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             }
         }
         if (dockItems.isNotEmpty() || editing) {
-            home.addView(dock, LinearLayout.LayoutParams(MATCH_PARENT, dp(84)).also { it.setMargins(dp(12), dp(4), dp(12), dp(8)) })
+            home.addView(dock, LinearLayout.LayoutParams(MATCH_PARENT, dp(84)).also { it.setMargins(dp(16), dp(4), dp(16), dp(8)) })
         }
         hideSource()
         if (!scroll.running) scroll.snapTo(page.toFloat()) else placePages(scroll.value)
@@ -1190,6 +1192,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         row(block("Controls", Item("controls", 0, 0, 4, 1), 108))
         row(block("Screen time", Item("screentime", 0, 0, 2, 2), 150), block("Countdown", Item("countdown", 0, 0, 2, 2), 150))
         row(block("Breathe", Item("breathe", 0, 0, 2, 2), 150), View(this))
+        row(block("Calendar and month", Item("calendar", 0, 0, 4, 2), 190))
         row(block("Calendar", Item("calendar", 0, 0, 2, 2), 150), block("Clock", Item("analog", 0, 0, 2, 2), 150))
         row(block("Time", Item("clock", 0, 0, 4, 1), 84), block("Date", Item("date", 0, 0, 4, 1), 84))
         row(block("Battery", Item("battery", 0, 0, 2, 1), 84), card("Text", look.build(Item("text", 0, 0, 4, 1, text = "Abc")), 84) { askText() })
@@ -2043,7 +2046,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.link("Claude", if (store.apiKey.isEmpty()) "No key" else "On") { claudeSettings() }
             rows.link("Start over", note = "Brings back the iPhone-style screen. Undo reverses it.", danger = true) {
                 val fresh = Preset.build(apps.names, apps.favourites())
-                change(Preset.today(Preset.calm(fresh, apps.ids, apps.phone()) ?: fresh))
+                change(Preset.arrange(Preset.calm(fresh, apps.ids, apps.phone()) ?: fresh, ranked))
             }
         }
         fill()
@@ -2173,7 +2176,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         const val HOME_REQUEST = 1
 
         /** Raise to give existing phones a redesign made from what is on their screen. */
-        const val DESIGN = 2
+        const val DESIGN = 3
         const val PHOTO_REQUEST = 71
         const val CALENDAR_REQUEST = 72
     }

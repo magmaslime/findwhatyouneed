@@ -1,0 +1,257 @@
+package com.magmaslime.promptlauncher
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.provider.CalendarContract
+import android.text.format.DateFormat
+import android.view.View
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
+import java.time.temporal.WeekFields
+import java.util.Collections
+import java.util.Date
+import java.util.Locale
+import java.util.WeakHashMap
+import kotlin.concurrent.thread
+
+data class Event(val title: String, val place: String, val start: LocalDateTime, val end: LocalDateTime, val allDay: Boolean, val color: Int) {
+    /** An event ending at midnight doesn't belong to the day that starts then. */
+    private val last: LocalDate get() = maxOf(start.toLocalDate(), end.minusNanos(1).toLocalDate())
+
+    fun on(d: LocalDate) = d >= start.toLocalDate() && d <= last
+}
+
+/** This month's events and the coming week's, from the phone's own calendar. They never leave the phone. */
+object Agenda {
+    var events: List<Event> = emptyList()
+        private set
+    var loaded = false
+        private set
+    private var at = 0L
+    private val views: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+
+    fun attach(v: View) { views += v }
+
+    fun allowed(c: Context) = c.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    /** Makes the next drawing read the calendar again. */
+    fun forget() {
+        at = 0
+        views.forEach { it.invalidate() }
+    }
+
+    fun refresh(c: Context) {
+        val now = System.currentTimeMillis()
+        if (!allowed(c) || now - at in 0..60_000) return
+        at = now
+        val app = c.applicationContext
+        thread {
+            val got = try { read(app) } catch (_: Exception) { null }
+            Handler(Looper.getMainLooper()).post {
+                if (got != null) {
+                    events = got
+                    loaded = true
+                    views.forEach { it.invalidate() }
+                }
+            }
+        }
+    }
+
+    private fun read(c: Context): List<Event> {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now()
+        fun ms(d: LocalDate) = d.atStartOfDay(zone).toInstant().toEpochMilli()
+        val from = ms(today.withDayOfMonth(1).minusDays(1))
+        val to = ms(maxOf(today.withDayOfMonth(1).plusMonths(1), today.plusDays(8)).plusDays(1))
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().appendPath("$from").appendPath("$to").build()
+        val what = with(CalendarContract.Instances.TITLE) {
+            arrayOf(this, CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.DISPLAY_COLOR)
+        }
+        return c.contentResolver.query(uri, what, "visible=1", null, "begin ASC")!!.use { q ->
+            generateSequence { if (q.moveToNext()) q else null }.map {
+                val allDay = it.getInt(4) == 1
+                // All-day events are stored as midnight in Greenwich wherever the phone is.
+                val z = if (allDay) ZoneOffset.UTC else zone
+                fun time(i: Int) = LocalDateTime.ofInstant(Instant.ofEpochMilli(it.getLong(i)), z)
+                Event(it.getString(0).orEmpty().ifBlank { "Event" }, it.getString(1).orEmpty(), time(2), time(3), allDay, it.getInt(5) or Color.BLACK)
+            }.toList()
+        }
+    }
+
+    /** What is still to come today and in the next seven days, each event once, under the day it is first of interest. */
+    fun coming(events: List<Event>, now: LocalDateTime): List<Pair<LocalDate, Event>> {
+        val seen = HashSet<Event>()
+        return (0L..7L).map { now.toLocalDate().plusDays(it) }.flatMap { d ->
+            events.filter { it.on(d) && (it.allDay || it.end > now) }.sortedWith(compareBy({ !it.allDay }, { it.start })).filter { seen.add(it) }.map { d to it }
+        }
+    }
+
+    private fun day(d: LocalDate): String = when (ChronoUnit.DAYS.between(LocalDate.now(), d)) {
+        0L -> ""
+        1L -> "Tomorrow"
+        else -> d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+    }
+
+    /** Such as "10:00 – 11:30", "Tomorrow 9:00" or "Fri, all day". */
+    fun time(c: Context, d: LocalDate, e: Event, now: LocalDateTime): String {
+        fun clock(t: LocalDateTime) = DateFormat.getTimeFormat(c).format(Date.from(t.atZone(ZoneId.systemDefault()).toInstant()))
+        val name = day(d)
+        return when {
+            e.allDay -> if (name.isEmpty()) "All day" else "$name, all day"
+            name.isNotEmpty() -> "$name ${clock(e.start)}"
+            e.start <= now -> "Now, until ${clock(e.end)}"
+            else -> "${clock(e.start)} – ${clock(e.end)}"
+        }
+    }
+}
+
+/**
+ * Shows more the bigger it is: a square has today and what's next, a wide one adds the month,
+ * and a tall one gives both more room.
+ */
+@SuppressLint("ViewConstructor")
+class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60_000) {
+    private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+    init {
+        Agenda.attach(this)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        Agenda.refresh(context)
+        val p = Palette.of(context)
+        // Darker on white, where a bright accent is hard to read.
+        val accent = if (p.night) colour else FloatArray(3).also { Color.colorToHSV(colour, it) }.let { it[2] = minOf(it[2], 0.68f); Color.HSVToColor(it) }
+        card(canvas, p.card)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val dp = resources.displayMetrics.density
+        val wide = w > h * 1.4f && h > 60 * dp
+        // Text keeps its size however big the card is; only small previews shrink it.
+        val u = dp * minOf(1f, w / ((if (wide) 330 else 150) * dp))
+        val pad = 16 * u
+        val now = LocalDateTime.now()
+        val today = now.toLocalDate()
+        val coming = Agenda.coming(Agenda.events, now)
+
+        fun text(words: String, x: Float, y: Float, size: Float, colour: Int, room: Float, face: Typeface = medium) {
+            paint.color = colour
+            paint.typeface = face
+            paint.textSize = size * u
+            paint.textAlign = Paint.Align.LEFT
+            canvas.fit(words, x, y, room, paint)
+        }
+
+        /** Events from [y] down to [bottom], as many as fit. Returns how many that was. */
+        fun list(x: Float, y: Float, room: Float, bottom: Float): Int {
+            val empty = when {
+                !Agenda.allowed(context) -> "Tap to show" to "your events"
+                !Agenda.loaded -> "" to ""
+                coming.isEmpty() -> "Nothing planned" to "for the next week"
+                else -> null
+            }
+            if (empty != null) {
+                text(empty.first, x, y + 13 * u, 14f, p.text, room)
+                text(empty.second, x, y + 30 * u, 12f, p.faint, room, Typeface.DEFAULT)
+                return 0
+            }
+            var top = y
+            var shown = 0
+            for ((d, e) in coming) {
+                if (top + 32 * u > bottom) break
+                paint.color = e.color
+                canvas.drawRoundRect(x, top, x + 3.5f * u, top + 31 * u, 2 * u, 2 * u, paint)
+                text(e.title, x + 10 * u, top + 12.5f * u, 14f, p.text, room - 10 * u)
+                val more = if (e.place.isNotEmpty() && w > 260 * dp) " · " + e.place else ""
+                text(Agenda.time(context, d, e, now) + more, x + 10 * u, top + 28 * u, 12f, p.faint, room - 10 * u, Typeface.DEFAULT)
+                top += 39 * u
+                shown++
+            }
+            return shown
+        }
+
+        /** The whole month, with today filled in and a dot under days that have events. */
+        fun month(x: Float, y: Float, across: Float, bottom: Float) {
+            val week = WeekFields.of(Locale.getDefault()).firstDayOfWeek
+            val first = today.withDayOfMonth(1)
+            val lead = ((first.dayOfWeek.value - week.value) + 7) % 7
+            val rows = (lead + today.lengthOfMonth() + 6) / 7
+            val col = across / 7
+            val row = (bottom - y) / (rows + 1)
+            paint.textAlign = Paint.Align.CENTER
+            paint.typeface = medium
+            paint.textSize = 11 * u
+            for (i in 0L..6L) {
+                paint.color = p.faint
+                canvas.drawText(week.plus(i).getDisplayName(TextStyle.NARROW, Locale.getDefault()), x + col * (i + 0.5f), y + row * 0.5f + 4 * u, paint)
+            }
+            for (d in 1..today.lengthOfMonth()) {
+                val at = lead + d - 1
+                val cx = x + col * (at % 7 + 0.5f)
+                val cy = y + row * (at / 7 + 1.5f)
+                val date = first.withDayOfMonth(d)
+                if (date == today) {
+                    paint.color = accent
+                    canvas.drawCircle(cx, cy, minOf(row, col) * 0.5f, paint)
+                }
+                paint.color = if (date == today) Color.WHITE else if (date < today) p.faint else p.text
+                canvas.drawText("$d", cx, cy + 4 * u, paint)
+                if (date != today && Agenda.events.any { it.on(date) }) {
+                    paint.color = accent
+                    canvas.drawCircle(cx, cy + 7.2f * u, 1.4f * u, paint)
+                }
+            }
+        }
+
+        val weekday = today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+        val named = today.month.getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault())
+        val pattern = DateFormat.getBestDateTimePattern(Locale.getDefault(), "MMMMd")
+        val date = today.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+        when {
+            wide -> {
+                val grid = (w - 2 * pad) * 0.46f
+                text(named, pad + 5 * u, pad + 11 * u, 14f, accent, grid)
+                month(pad, pad + 17 * u, grid, h - pad * 0.7f)
+                val x = pad + grid + 18 * u
+                val room = w - pad - x
+                text("$weekday ${today.dayOfMonth}", x, pad + 11 * u, 14f, p.text, room)
+                list(x, pad + 25 * u, room, h - pad * 0.8f)
+            }
+            h > w * 1.4f || w > 260 * dp -> {
+                text(weekday, pad, pad + 11 * u, 14f, accent, w - 2 * pad)
+                text(date, pad, pad + 37 * u, 24f, p.text, w - 2 * pad)
+                val half = pad + 50 * u + (h - 2 * pad - 50 * u) * 0.52f
+                month(pad, pad + 48 * u, w - 2 * pad, half)
+                list(pad, half + 12 * u, w - 2 * pad, h - pad * 0.8f)
+            }
+            else -> {
+                text(weekday, pad, pad + 11 * u, 13f, accent, w - 2 * pad)
+                text(date, pad, pad + 36 * u, 22f, p.text, w - 2 * pad)
+                val shown = list(pad, pad + 52 * u, w - 2 * pad, h - pad * 0.7f)
+                val rest = coming.size - shown
+                if (shown > 0 && rest > 0) {
+                    paint.typeface = medium
+                    paint.textSize = 11 * u
+                    paint.textAlign = Paint.Align.RIGHT
+                    paint.color = p.faint
+                    canvas.drawText("+$rest", w - pad, pad + 11 * u, paint)
+                }
+            }
+        }
+        contentDescription = "$weekday, $date" + coming.take(3).joinToString("") { (d, e) -> ". ${e.title}, ${Agenda.time(context, d, e, now)}" }
+    }
+}

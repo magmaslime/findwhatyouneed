@@ -165,11 +165,40 @@ class LayoutTest {
     }
 
     @Test fun stacksSurviveSaving() {
-        val l = Preset.today(Layout(Theme(tint = "#FF6EA8FF"), listOf(Page(4, 6, listOf(Item("weather", 0, 0, 2, 2)))), emptyList(), mapOf("swipeUp" to "drawer", "swipeDown" to "ask", "doubleTap" to "lock")))
+        val l = Preset.arrange(Layout(Theme(tint = "#FF6EA8FF"), listOf(Page(4, 6, emptyList())), emptyList(), mapOf("swipeUp" to "drawer", "swipeDown" to "ask", "doubleTap" to "lock")), emptyList())
         val back = Layout.parse(l.toJson(), null)
         assertEquals(emptyList<String>(), back.problems)
         assertEquals(l, back.layout)
-        assertEquals("stack", l.pages[0].items[0].type)
-        assertEquals("a second time changes nothing", l, Preset.today(l))
+        assertTrue(l.pages[2].items.any { it.type == "stack" })
+    }
+
+    @Test fun agendaPicksWhatIsNext() {
+        val now = java.time.LocalDateTime.of(2026, 12, 22, 12, 0)
+        fun e(t: String, day: Int, from: Int, day2: Int, to: Int, all: Boolean = false) =
+            Event(t, "", java.time.LocalDateTime.of(2026, 12, day, from, 0), java.time.LocalDateTime.of(2026, 12, day2, to, 0), all, 0)
+        val trip = e("trip", 21, 0, 24, 0, true)
+        val found = Agenda.coming(listOf(e("over", 22, 9, 22, 10), e("now", 22, 11, 22, 13), trip, e("later", 25, 9, 25, 10), e("far", 31, 9, 31, 10)), now)
+        assertEquals(listOf("trip" to 22, "now" to 22, "later" to 25), found.map { it.second.title to it.first.dayOfMonth })
+        assertTrue("the end of an all-day event is not part of it", !trip.on(java.time.LocalDate.of(2026, 12, 24)))
+    }
+
+    @Test fun arrangeKeepsEverythingChosen() {
+        val apps = ('a'..'l').map { "$it" }
+        val first = Page(4, 6, listOf(Item("hero", 0, 0, 4, 2)))
+        val second = Page(4, 6, listOf(Item("weather", 0, 0, 2, 2), Item("rings", 2, 0, 2, 2)) +
+            apps.mapIndexed { i, a -> Item("app", i % 4, 2 + i / 4, 1, 1, app = a) } + Item("folder", 0, 5, 1, 1, text = "Japan", apps = listOf("x", "y")))
+        val third = Page(4, 6, listOf(Item("widget", 0, 0, 4, 2, widget = 7), Item("photo", 0, 2, 2, 2, text = "content://x"), Item("photo", 2, 2, 2, 2)))
+        val old = Layout(Theme(), listOf(first, second, third), listOf("p"), emptyMap())
+        val new = Preset.arrange(old, listOf("f", "b"))
+        assertEquals(first, new.pages[0])
+        assertEquals("calendar", new.pages[1].items[0].type)
+        assertEquals(listOf("f", "b", "a", "c"), new.pages[1].items.mapNotNull { it.app })
+        assertEquals(listOf("Everyday", "Japan"), new.pages[1].items.filter { it.w == 2 }.map { it.text })
+        assertEquals(Edit.apps(old).toSet(), Edit.apps(new).toSet())
+        val rest = new.pages.drop(2).flatMap { it.items }
+        assertEquals(7, rest.single { it.type == "widget" }.widget)
+        assertEquals("content://x", rest.single { it.type == "photo" }.text)
+        for (p in new.pages) p.items.forEachIndexed { i, it -> assertTrue("$it", p.fits(it, i)) }
+        assertEquals("a second time changes nothing", new, Preset.arrange(new, listOf("f", "b")))
     }
 }

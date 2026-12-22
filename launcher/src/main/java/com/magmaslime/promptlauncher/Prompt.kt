@@ -34,7 +34,7 @@ Item types:
 - folder: "apps" is a list of app ids, "text" its name. At 2x2 or bigger the first eight apps open with one tap.
 - list: "apps" as rows of names. "show": "text" or "both" (small icon and name). Rows that do not fit are cut off, so allow about one grid row per app.
 - clock, date: optional "format", an Android date pattern such as "HH:mm" or "EEEE d MMMM". Without it the phone's own style is used.
-- calendar: a white square tile with today's date. - analog: a square clock face with hands. Both look best at 2x2 cells.
+- calendar: today and the next events at 2x2; 4x2 adds the month; 4x4 gives both more room. - analog: a square clock face with hands, best at 2x2.
 - hero: the time in huge poster lettering with the date above and the weather below; best at 4x2.
 - music: what is playing, with buttons; 4x1. Invisible while nothing plays. - weather: a square tile with the weather. - rings: a square tile with rings for battery, day and year. Both squares are best at 2x2.
 - stack: several widgets in one place, swiped up and down. "cards" is a list of two or more of weather, calendar, analog, rings, screentime, breathe, countdown, brief. Best at 2x2.
@@ -52,6 +52,7 @@ Guidelines:
 - Change what was asked for and keep everything else as it is.
 - Use only app ids from the installed list, copied exactly.
 - The screen is a tall phone in portrait. Keep text readable against the background.
+- Give each page one main thing and leave empty space around it. Keep what belongs together close, show nothing twice, and put what is pressed often low on the screen. Prefer a bigger size only when it shows more.
 - Keep some way to open all apps (a gesture, search or drawer) and some way to reach you (a gesture or ask).
 - You cannot add web content or new widgets. If asked for something the format cannot do, say so briefly.
 - The launcher adds a small search button above the dock by itself when no page has a search item.

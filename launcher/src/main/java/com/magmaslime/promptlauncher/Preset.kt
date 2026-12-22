@@ -72,14 +72,37 @@ object Preset {
         return new
     }
 
-    /** Turns the plain weather and rings tiles into stacks and adds a page of new widgets. */
-    fun today(l: Layout): Layout {
-        val stacks = mapOf("weather" to listOf("weather", "calendar", "countdown"), "rings" to listOf("rings", "screentime", "breathe"))
-        val pages = l.pages.map { p -> p.copy(items = p.items.map { i -> stacks[i.type]?.let { i.copy(type = "stack", cards = it) } ?: i }) }
-        val page = Page(4, 6, listOf(Item("brief", 0, 0, 4, 2), Item("controls", 0, 2, 4, 1), Item("photo", 0, 3, 2, 2), Item("screentime", 2, 3, 2, 2)))
-        val had = pages.any { p -> p.items.any { it.type == "brief" } }
-        return l.copy(pages = if (had || pages.size >= Edit.PAGES) pages else pages + page)
+    /**
+     * Three pages with one job each: the first stays as it is, the second has the calendar over the apps, the third
+     * the small widgets. Only the four apps used most stay loose on the second; the rest share a big folder, where
+     * they still open with one tap. [ranked] is the most used first. Widgets, shortcuts and photos picked by hand are kept.
+     */
+    fun arrange(l: Layout, ranked: List<String>): Layout {
+        val items = l.pages.drop(1).flatMap { p -> p.items.sortedWith(compareBy({ it.y }, { it.x })) }
+        val order = ranked.withIndex().associate { it.value to it.index }
+        val loose = items.filter { it.type == "app" }.distinctBy { it.app }.sortedBy { order[it.app] ?: Int.MAX_VALUE }
+        val group = loose.drop(4).mapNotNull { it.app }
+        val folders = (if (group.size > 1) listOf(Item("folder", 0, 0, 1, 1, text = "Everyday", apps = group)) else emptyList()) +
+            items.filter { it.type == "folder" }.sortedByDescending { it.w * it.h }
+
+        var apps = Page(4, 6, listOf(Item("calendar", 0, 0, 4, 2)))
+        loose.take(4).forEachIndexed { i, a -> apps = apps.copy(items = apps.items + a.copy(x = i, y = 2, w = 1, h = 1)) }
+        folders.take(2).forEachIndexed { i, f -> apps = apps.copy(items = apps.items + f.copy(x = i * 2, y = 3, w = 2, h = 2)) }
+
+        val small = Page(4, 6, listOf(
+            Item("stack", 0, 0, 2, 2, cards = listOf("weather", "countdown")),
+            Item("stack", 2, 0, 2, 2, cards = listOf("rings", "screentime", "breathe")),
+            Item("controls", 0, 2, 4, 1),
+        ))
+        var new = l.copy(pages = listOf(l.pages[0], apps, small))
+        val mine = items.filter { it.type !in BUILT_IN || (it.type == "photo" && it.text != null) || (it.type == "countdown" && it.format != null) }
+        val more = folders.drop(2).map { it.copy(w = 1, h = 1) } + (if (group.size == 1) loose.drop(4) else emptyList())
+        for (m in more) new = Edit.add(new, m, 1) ?: return l
+        for (m in mine) new = Edit.add(new, m.copy(w = minOf(m.w, 4), h = minOf(m.h, 6)), 2) ?: return l
+        return new
     }
+
+    private val BUILT_IN = setOf("app", "folder", "stack", "weather", "rings", "calendar", "analog", "brief", "controls", "screentime", "breathe", "countdown", "photo", "battery", "clock", "date", "suggestions")
 
     /** Gives a screen from before suggestions existed a row of them, if the first page has room. */
     fun upgrade(l: Layout, apps: Set<String>): Layout {

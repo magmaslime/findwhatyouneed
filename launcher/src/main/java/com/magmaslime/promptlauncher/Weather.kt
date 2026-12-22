@@ -35,6 +35,9 @@ object Weather {
         private set
     var places = "https://geocoding-api.open-meteo.com"
     var forecast = "https://api.open-meteo.com"
+    /** When [now] was measured. */
+    var at = 0L
+        private set
     private val views: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
     private var busy = false
 
@@ -57,6 +60,7 @@ object Weather {
         val p = prefs(c.applicationContext)
         val saved = p.getString("weather", null)
         if (saved != null) now = read(saved)
+        at = p.getLong("weatherAt", 0)
         views.forEach { it.invalidate() }
         val city = city(c)
         val age = System.currentTimeMillis() - p.getLong("weatherAt", 0)
@@ -71,6 +75,7 @@ object Weather {
                 if (got != null) {
                     p.edit().putString("weather", got).putLong("weatherAt", System.currentTimeMillis()).apply()
                     now = read(got)
+                    at = System.currentTimeMillis()
                     views.forEach { it.invalidate() }
                 }
                 then(got != null)

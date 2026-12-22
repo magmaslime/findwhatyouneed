@@ -33,7 +33,7 @@ Synthesized sound effects (`tools/make_sounds.py`, no recorded audio) and a pira
 
 The `launcher/` folder holds a second app: an Android home screen that Claude rearranges when you ask. "Put the clock at the bottom", "make a page for games", "all black, text only".
 
-**Widgets:** poster clock, now playing, weather, rings, swipeable stacks, a brief (greeting, next events, weather), quick controls, screen time, photo, countdown and breathe, plus widgets from other apps. **Folders** can be edited from the inside, or made big so their apps open with one tap. **Search** sorts apps by kind and works out sums. **Icons** can be tinted, and a gesture can lock the screen.
+**Widgets:** a calendar that shows events and, when wider, the month, poster clock, now playing, weather, rings, swipeable stacks, a brief (greeting, next events, weather), quick controls, screen time, photo, countdown and breathe, plus widgets from other apps. **Folders** can be edited from the inside, or made big so their apps open with one tap. **Search** sorts apps by kind and works out sums. **Icons** can be tinted, and a gesture can lock the screen.
 
 **Download:** [PromptLauncher.apk](https://github.com/magmaslime/findwhatyouneed/releases/latest/download/PromptLauncher.apk) (Android 8 or newer)
 
