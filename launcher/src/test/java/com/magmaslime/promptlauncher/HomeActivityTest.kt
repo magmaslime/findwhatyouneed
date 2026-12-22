@@ -144,22 +144,59 @@ class HomeActivityTest {
 
     private fun use(json: String) {
         app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", json))
-        menu(3)
+        more("Paste a Layout")
+        press("Done")
     }
 
-    /** Long-presses the home screen and picks an entry: 0 ask, 1 edit, 2 undo, 3 paste, 5 settings. */
-    private fun menu(i: Int) {
-        ShadowAlertDialog.reset()
-        touch(window.width / 2f, window.height * 0.55f, hold = 1000)
-        val d = ShadowAlertDialog.getLatestAlertDialog()
-        assertNotNull("long press opened no menu", d)
-        shadowOf(d).clickOnItem(i)
+    private fun press(name: String) {
+        val v = described(name) ?: text(name)
+        assertNotNull("nothing called $name", v)
+        val (x, y) = centre(v!!)
+        touch(x, y)
         settle()
     }
 
+    /** Holds an empty spot, which starts editing. */
+    private fun edit() {
+        val v = find { it is PageView } as PageView
+        val gap = (0 until v.page.rows).flatMap { y -> (0 until v.page.cols).map { x -> x to y } }.last { (x, y) -> v.page.fits(Item("app", x, y, 1, 1)) }
+        val (x, y) = cell(gap.first, gap.second)
+        touch(x, y, hold = 700)
+        assertNotNull("holding empty space did not start editing", text("Done"))
+    }
+
+    private fun more(entry: String) {
+        edit()
+        press("More")
+        press(entry)
+    }
+
+    /** Puts a finger on one thing, optionally waits, then goes through [stops] and lets go. */
+    private fun drag(from: Pair<Float, Float>, vararg stops: Pair<Float, Float>, hold: Long = 0, rest: Long = 40, before: () -> Unit = {}) {
+        val t = SystemClock.uptimeMillis()
+        fun wait(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+        fun send(a: Int, p: Pair<Float, Float>) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, p.first, p.second, 0))
+        send(MotionEvent.ACTION_DOWN, from)
+        wait(maxOf(hold, 150))
+        var at = from
+        for (s in stops) {
+            for (i in 1..6) {
+                send(MotionEvent.ACTION_MOVE, at.first + (s.first - at.first) * i / 6 to at.second + (s.second - at.second) * i / 6)
+                wait(12)
+            }
+            at = s
+            wait(rest)
+        }
+        before()
+        send(MotionEvent.ACTION_UP, at)
+        settle()
+    }
+
+    private fun icon(name: String) = centre((described(name)!!.tag as View))
+
     private val night = """```json
 {"theme":{"background":"#FF0B1020","background2":"#FF2A1240","text":"#E8E6FF","accent":"#FF8A65","font":"light","iconShape":"circle","iconSize":1.0,"labels":true},
-"pages":[{"cols":4,"rows":8,"items":[
+"pages":[{"cols":4,"rows":9,"items":[
 {"type":"text","text":"Good evening","x":0,"y":0,"w":4,"h":1,"align":"left","color":"#FF8A65"},
 {"type":"folder","text":"Games","apps":["app.chess","app.racer"],"x":0,"y":1,"w":1,"h":1},
 {"type":"app","app":"app.music","x":1,"y":1,"w":1,"h":1},
@@ -215,21 +252,187 @@ class HomeActivityTest {
         launch()
         assertNotNull("layout lost after restart", described("Games"))
 
-        menu(2)
+        edit()
+        press("Undo")
         assertEquals(before, saved())
     }
 
-    @Test fun moveByHand() {
-        val at = saved().pages[0].items.first { it.type == "app" }
-        menu(1)
+    private fun cell(x: Int, y: Int): Pair<Float, Float> {
+        val v = find { it is PageView } as PageView
+        val p = IntArray(2).also { v.getLocationInWindow(it) }
+        return p[0] + v.width * (x + .5f) / v.page.cols to p[1] + v.height * (y + .5f) / v.page.rows
+    }
+
+    private fun items(page: Int = 0) = saved().pages[page].items
+
+    @Test fun moveWhileEditing() {
+        edit()
         shot("5-edit")
-        val view = find { it is PageView } as PageView
-        val p = IntArray(2).also { view.getLocationInWindow(it) }
-        val cw = view.width / 4f
-        val ch = view.height / 6f
-        touch(p[0] + cw * (at.x + .5f), p[1] + ch * (at.y + .5f), p[0] + cw * 3.5f, p[1] + ch * 4.5f)
-        val now = saved().pages[0].items.first { it.app == at.app }
-        assertEquals(3 to 4, now.x to now.y)
+        drag(icon("Chess"), cell(3, 5)) { shot("5-edit-drag") }
+        val now = items().first { it.app == "app.chess" }
+        assertEquals(3 to 5, now.x to now.y)
+        press("Undo")
+        assertEquals(3 to 2, items().first { it.app == "app.chess" }.let { it.x to it.y })
+        press("Done")
+        assertNull(text("Done"))
+    }
+
+    @Test fun holdShowsMenuAndMovingOnPicksUp() {
+        val (x, y) = icon("Chess")
+        touch(x, y, hold = 700)
+        shot("5-menu")
+        assertNotNull(described("Remove from Home Screen"))
+        assertNull("menu should not start editing", text("Done"))
+        touch(window.width * 0.1f, window.height * 0.9f) // outside closes it
+        assertNull(described("Remove from Home Screen"))
+
+        drag(icon("Chess"), cell(0, 5), hold = 700)
+        assertEquals(0 to 5, items().first { it.app == "app.chess" }.let { it.x to it.y })
+        assertNull(described("Remove from Home Screen"))
+        assertNotNull(text("Done"))
+    }
+
+    @Test fun droppingOnAnAppMakesAFolder() {
+        edit()
+        val chess = icon("Chess")
+        drag(chess, icon("Camera")) { shot("5-onto") }
+        val folder = items().single { it.type == "folder" }
+        assertEquals(listOf("app.camera", "app.chess"), folder.apps)
+
+        // Another one in, then rename it.
+        drag(icon("Mail"), icon(folder.text!!))
+        assertEquals(3, items().single { it.type == "folder" }.apps.size)
+        press(folder.text!!)
+        val name = find { it is EditText } as EditText
+        name.setText("Stuff")
+        shot("5-folder")
+
+        // Out again.
+        val inside = find { it is android.widget.GridView }!!
+        val mail = find(inside) { it.contentDescription == "Mail" }!!
+        drag(centre(mail.tag as View), window.width / 2f to window.height * 0.12f, cell(0, 5), hold = 700, rest = 700)
+        val after = items().single { it.type == "folder" }
+        assertEquals("Stuff", after.text)
+        assertEquals(listOf("app.camera", "app.chess"), after.apps)
+        assertEquals(0 to 5, items().first { it.app == "app.mail" }.let { it.x to it.y })
+    }
+
+    @Test fun dragToDockAndToANewPage() {
+        edit()
+        val y = window.height - 60f * home.resources.displayMetrics.density
+        drag(icon("Chess"), window.width / 2f to y)
+        assertEquals(listOf("app.chess"), saved().dock)
+        drag(icon("Mail"), window.width - 5f to window.height / 2f, window.width / 2f to window.height / 2f, rest = 800)
+        assertEquals(2, saved().pages.size)
+        assertEquals("app.mail", items(1).single().app)
+        assertTrue(items(0).none { it.app == "app.mail" || it.app == "app.chess" })
+        press("Done")
+        shot("5-dock")
+    }
+
+    @Test fun badgesRemoveAndGalleryAdds() {
+        edit()
+        val frame = described("Chess")!!.parent as android.widget.FrameLayout
+        val (x, y) = frame.badgeCentre()!!
+        touch(x, y)
+        assertTrue(items().none { it.app == "app.chess" })
+        press("Add")
+        shot("5-gallery")
+        press("Add Battery")
+        assertEquals(1, items().count { it.type == "battery" })
+        press("Add")
+        press("Add Apps")
+        shot("5-picker")
+        val list = find { it is TickList } as TickList
+        list.setSelection(list.count - 1)
+        settle()
+        press("Racer, off")
+        list.setSelection(0)
+        settle()
+        press("Mail, on")
+        press("Save")
+        assertTrue(items().none { it.app == "app.mail" })
+        assertEquals(1, items().count { it.app == "app.racer" })
+    }
+
+    private fun store() = Store(app)
+
+    @Test fun suggestsWhatIsOpened() {
+        repeat(3) { store().opened("app.racer") }
+        store().opened("app.photos")
+        controller.pause().stop().start().resume()
+        Thread.sleep(300) // ranking happens on its own thread
+        settle()
+        val row = find { it is Blocks.AppRow } as Blocks.AppRow
+        assertEquals(listOf("app.racer", "app.photos"), row.shown.map { it.first.id }.take(2))
+        Badges.show(mapOf("app.racer" to 3, "app.chess" to 12))
+        settle()
+        shot("10-home")
+
+        // Held, a suggestion has its own menu; dragged, it joins the screen.
+        val (x, y) = centre(row.shown[0].second.anchor)
+        touch(x, y, hold = 700)
+        assertNotNull(described("Don't Suggest"))
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        drag(x to y, cell(0, 4), hold = 700)
+        assertEquals(0, items().first { it.app == "app.racer" }.x)
+    }
+
+    @Test fun settingsChangeTheScreen() {
+        more("Settings")
+        shot("10-settings")
+        press("More Columns")
+        assertEquals(5, saved().pages[0].cols)
+        press("Names under icons")
+        assertEquals(false, saved().theme.labels)
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        shot("10-five-columns")
+    }
+
+    @Test fun lettersJumpAndHiddenAppsStayAway() {
+        store().hidden = setOf("app.chess")
+        val x = window.width / 2f
+        touch(x, window.height * 0.7f, x, window.height * 0.3f)
+        val s = find { it is Scrubber } as Scrubber
+        assertEquals(listOf("B", "C", "M", "N", "P", "R"), s.letters)
+        val grid = find { it is android.widget.GridView }!!
+        assertNull(find(grid) { it.contentDescription == "Chess" })
+        shot("10-drawer")
+        val field = find { it is EditText } as EditText
+        field.setText("zzz")
+        settle()
+        assertNotNull(text("Search the web for “zzz”"))
+    }
+
+    @Test fun widgetsAndShortcutsSurviveAMissingApp() {
+        use("""{"theme":{},"pages":[{"cols":4,"rows":6,"items":[{"type":"widget","widget":7,"x":0,"y":0,"w":4,"h":2},
+            {"type":"shortcut","app":"app.mail","shortcut":"new","text":"New mail","x":0,"y":2,"w":1,"h":1}]}],"dock":[],"gestures":{}}""")
+        assertEquals(7, items()[0].widget)
+        assertEquals("new", items()[1].shortcut)
+        assertEquals(setOf(7), store().widgets())
+        edit()
+        press("Add")
+        press("Add Widgets")
+        assertNotNull(text("No installed app offers a widget."))
+    }
+
+    @Test fun readsIconPacks() {
+        val xml = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
+        xml.setInput("""<resources><iconback img1="b"/><item component="ComponentInfo{a.b/a.b.Main}" drawable="one"/>
+            <item component="ComponentInfo{c.d/.Main}" drawable="two"/><item component=":BROWSER" drawable="x"/></resources>""".reader())
+        assertEquals(mapOf("a.b/a.b.Main" to "one", "c.d/c.d.Main" to "two"), IconPack.read(xml))
+    }
+
+    @Test fun dragFromAllApps() {
+        val x = window.width / 2f
+        touch(x, window.height * 0.7f, x, window.height * 0.3f)
+        settle()
+        val grid = find { it is android.widget.GridView }!!
+        drag(centre(find(grid) { it.contentDescription == "Racer" }!!.tag as View), cell(2, 4), hold = 700, rest = 600)
+        assertEquals(2, items().first { it.app == "app.racer" }.x)
+        assertNull("the drawer stayed open", find { it is EditText })
     }
 
     @Test fun folderZoomsAndCloses() {
@@ -342,7 +545,7 @@ class HomeActivityTest {
     }
 
     @Test fun askWithoutKeyExplains() {
-        menu(0)
+        more("Ask Claude")
         val d = ShadowAlertDialog.getLatestAlertDialog()
         assertNotNull("no prompt", d)
         assertEquals("Add key", d.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())

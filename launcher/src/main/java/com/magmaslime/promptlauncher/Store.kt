@@ -67,8 +67,37 @@ class Store(context: Context) {
     /** Counts opens from this launcher, so Claude can put the apps that matter within reach. */
     fun opened(id: String) {
         val o = read("opens") ?: JSONObject()
-        prefs.edit().putString("opens", o.put(id, o.optInt(id) + 1).toString()).apply()
+        val log = (prefs.getString("log", "").orEmpty().lines() + "$id ${System.currentTimeMillis()}").filter { it.isNotEmpty() }.takeLast(600)
+        prefs.edit().putString("opens", o.put(id, o.optInt(id) + 1).toString()).putString("log", log.joinToString("\n")).apply()
     }
+
+    fun opens(): List<Opened> = prefs.getString("log", "").orEmpty().lines().mapNotNull { l ->
+        l.substringAfterLast(' ').toLongOrNull()?.let { Opened(l.substringBeforeLast(' '), it) }
+    }
+
+    /** Kept out of the app list, and out of suggestions. */
+    var hidden: Set<String>
+        get() = prefs.getStringSet("hidden", null).orEmpty().toSet()
+        set(v) = prefs.edit().putStringSet("hidden", v).apply()
+
+    /** Not to be suggested, though otherwise visible. */
+    var unsuggested: Set<String>
+        get() = prefs.getStringSet("unsuggested", null).orEmpty().toSet()
+        set(v) = prefs.edit().putStringSet("unsuggested", v).apply()
+
+    /** Package of the icon pack in use; empty for the apps' own icons. */
+    var iconPack: String
+        get() = prefs.getString("iconPack", "").orEmpty()
+        set(v) = prefs.edit().putString("iconPack", v).apply()
+
+    /** Whether [Preset.upgrade] has been run. */
+    var upgraded: Boolean
+        get() = prefs.getBoolean("upgraded", false)
+        set(v) = prefs.edit().putBoolean("upgraded", v).apply()
+
+    /** Widgets on the screen or that undo could bring back. */
+    fun widgets(): Set<Int> = Regex("\"widget\":(\\d+)")
+        .findAll(prefs.getString("layout", "") + prefs.getString("history", "")).map { it.groupValues[1].toInt() }.toSet()
 
     fun mostUsed(): List<String> {
         val o = read("opens") ?: return emptyList()
@@ -110,6 +139,9 @@ class Store(context: Context) {
     }
 
     companion object {
+        /** Set when something other than the home screen saved a layout. */
+        var changedElsewhere = false
+
         private const val CIPHER = "AES/GCM/NoPadding"
         val MODELS = listOf(
             "claude-opus-5-6" to "Opus 5.6 (best)",

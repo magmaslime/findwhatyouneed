@@ -32,6 +32,10 @@ data class Item(
     val radius: Int = 16,
     val size: Int? = null,
     val align: String = "center",
+    /** Android's number for another app's widget. */
+    val widget: Int? = null,
+    /** Which of the app's shortcuts this opens. */
+    val shortcut: String? = null,
 ) {
     fun overlaps(o: Item) = x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h
 }
@@ -57,7 +61,7 @@ data class Layout(
     val theme: Theme,
     val pages: List<Page>,
     val dock: List<String>,
-    /** swipeUp / swipeDown / doubleTap -> drawer, search, ask, none or app:<id> */
+    /** swipeUp / swipeDown / doubleTap -> drawer, search, ask, notifications, none or app:<id> */
     val gestures: Map<String, String>,
 ) {
     fun toJson(): JSONObject {
@@ -79,7 +83,7 @@ data class Layout(
                     .put("x", i.x).put("y", i.y).put("w", i.w).put("h", i.h)
                     .putOpt("app", i.app).putOpt("text", i.text).putOpt("format", i.format)
                     .putOpt("show", i.show).putOpt("color", i.color).putOpt("bg", i.bg)
-                    .putOpt("size", i.size)
+                    .putOpt("size", i.size).putOpt("widget", i.widget).putOpt("shortcut", i.shortcut)
                 if (i.apps.isNotEmpty()) o.put("apps", JSONArray(i.apps))
                 if (i.radius != 16) o.put("radius", i.radius)
                 if (i.align != "center") o.put("align", i.align)
@@ -94,7 +98,7 @@ data class Layout(
     companion object {
         val TYPES = setOf(
             "app", "folder", "list", "clock", "date", "battery", "text", "ask", "search", "drawer",
-            "calendar", "analog",
+            "calendar", "analog", "suggestions", "widget", "shortcut",
         )
         val GESTURES = listOf("swipeUp", "swipeDown", "doubleTap")
         val FONTS = setOf("sans", "light", "condensed", "serif", "mono")
@@ -196,10 +200,20 @@ data class Layout(
                         problems += "$where.type: \"$type\" is not one of ${TYPES.joinToString()}"
                         continue
                     }
-                    val appId = if (type == "app") app(o.optString("app"), "$where.app") ?: continue else null
+                    val appId = if (type == "app" || type == "shortcut") app(o.optString("app"), "$where.app") ?: continue else null
                     val apps = if (type == "folder" || type == "list") appList(o.optJSONArray("apps"), "$where.apps") else emptyList()
                     if ((type == "folder" || type == "list") && apps.isEmpty()) {
                         problems += "$where.apps: needs at least one installed app"
+                        continue
+                    }
+                    val widget = if (type == "widget") o.optInt("widget") else null
+                    if (widget != null && (widget <= 0 || (pages + page).any { p -> p.items.any { it.widget == widget } })) {
+                        problems += "$where.widget: must be the number of a widget already on the screen, used once"
+                        continue
+                    }
+                    val shortcut = if (type == "shortcut") o.str("shortcut") else null
+                    if (type == "shortcut" && shortcut == null) {
+                        problems += "$where.shortcut: missing; shortcuts can only be moved, not made"
                         continue
                     }
                     var item = Item(
@@ -213,6 +227,7 @@ data class Layout(
                         radius = o.optInt("radius", 16).coerceIn(0, 200),
                         size = if (o.has("size")) o.optInt("size", 16).coerceIn(8, 200) else null,
                         align = choice(o, "align", setOf("left", "center", "right"), where) ?: "center",
+                        widget = widget, shortcut = shortcut,
                     )
                     if (!page.fits(item)) {
                         val hit = page.items.firstOrNull { it.overlaps(item) }
@@ -235,9 +250,9 @@ data class Layout(
             for (k in GESTURES) {
                 val v = g.str(k) ?: continue
                 when {
-                    v == "drawer" || v == "search" || v == "ask" || v == "none" -> gestures[k] = v
+                    v == "drawer" || v == "search" || v == "ask" || v == "notifications" || v == "none" -> gestures[k] = v
                     v.startsWith("app:") -> app(v.removePrefix("app:"), "gestures.$k")?.let { gestures[k] = "app:$it" }
-                    else -> problems += "gestures.$k: \"$v\" is not drawer, search, ask, none or app:<id>"
+                    else -> problems += "gestures.$k: \"$v\" is not drawer, search, ask, notifications, none or app:<id>"
                 }
             }
             return Parsed(Layout(theme, pages, dock.take(7), gestures), problems)

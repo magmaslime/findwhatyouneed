@@ -35,16 +35,18 @@ The `launcher/` folder holds a second app: an Android home screen that Claude re
 
 **Download:** [PromptLauncher.apk](https://github.com/magmaslime/findwhatyouneed/releases/latest/download/PromptLauncher.apk) (Android 8 or newer)
 
-- **Ask from the phone:** double-tap the home screen, or long-press it → *Ask Claude*. Needs a Claude API key (long-press the home screen → *Settings*), billed per use.
-- **Ask without a key:** type the request, tap *Claude app*, copy the reply, then long-press the home screen → *Paste a layout*.
-- **By hand:** long-press → *Move things by hand*. Drag to move, tap to resize or remove.
-- **Undo:** long-press → *Undo last change*, up to 30 steps.
+- **Ask from the phone:** double-tap the home screen, or hold an empty spot → ••• → *Ask Claude*. Needs a Claude API key (••• → *Settings* → *Claude*), billed per use.
+- **Ask without a key:** type the request, tap *Claude app*, copy the reply, then ••• → *Paste a Layout*.
+- **Move things:** hold an app and keep dragging. Drop it on another app to make a folder, on the dock to keep it there, or at the side of the screen to change page. Holding without moving shows a menu.
+- **Edit mode:** hold an empty spot. − removes, + adds apps, widgets and pages, and the arrow undoes, up to 30 steps.
+- **Suggestions:** a row of the apps you are likely to want now, by how often, how recently and at what time of day you use them. *Settings* → *Learn from all app use* counts apps opened from anywhere.
+- **Settings:** grid, icon size and shape, icon packs, notification badges, hidden apps and gestures.
 - **Default home screen:** tap *Set as home screen* at the top. If Android shows no question, its *Default home app* page opens; choose Prompt Launcher there.
 - **Motion:** pages, the app drawer and folders follow your finger and settle on springs, at the screen's highest refresh rate.
 - **Search:** swipe down or tap *Search*.
-- **All apps:** swipe up, or swipe left past the last page. Hold an app there to add it to the home screen or uninstall it.
+- **All apps:** swipe up, or swipe left past the last page. Slide along the letters to jump. Hold an app to add, hide or uninstall it, or drag it out.
 
-Claude can place apps, folders, app lists, a clock, date, battery, text, search and ask boxes on a grid over several pages, and set the dock, gestures, colours, font and icon style. It can't show other apps' widgets or notifications.
+Claude can place apps, folders, suggestions, app lists, a clock, date, battery, text, search and ask boxes on a grid over several pages, and set the dock, gestures, colours, font and icon style. It can move other apps' widgets, but you add them by hand.
 
 Each request sends Anthropic your words, the current layout, the names of your installed apps and which ones you open most from the launcher. The API key is stored encrypted on the phone.
 

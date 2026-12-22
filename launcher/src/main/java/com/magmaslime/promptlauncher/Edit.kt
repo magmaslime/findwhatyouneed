@@ -1,0 +1,190 @@
+package com.magmaslime.promptlauncher
+
+/** Where something being moved comes from. Page and index refer to the layout before the move. */
+sealed interface Place {
+    data class Cell(val page: Int, val index: Int) : Place
+    data class Dock(val index: Int) : Place
+    data class InFolder(val page: Int, val index: Int, val app: String) : Place
+
+    /** Not on the home screen yet: from the app list or the gallery. */
+    object New : Place
+}
+
+/** Every change made by hand. Each returns the new layout, or null if it can't be done. */
+object Edit {
+    const val DOCK_SIZE = 5
+    const val PAGES = 8
+
+    /** A layout with gaps, so indexes stay valid until the change is finished. */
+    private class Draft(private val l: Layout) {
+        val pages = l.pages.map { it.items.toMutableList<Item?>() }
+        var dock = l.dock.toMutableList<String?>()
+
+        fun take(from: Place) {
+            when (from) {
+                is Place.Cell -> pages[from.page][from.index] = null
+                is Place.Dock -> dock[from.index] = null
+                is Place.InFolder -> {
+                    val f = pages[from.page][from.index] ?: return
+                    val left = f.apps - from.app
+                    pages[from.page][from.index] = if (left.isEmpty()) null else f.copy(apps = left)
+                }
+                Place.New -> Unit
+            }
+        }
+
+        fun done() = l.copy(
+            pages = l.pages.mapIndexed { i, p -> p.copy(items = pages[i].filterNotNull()) },
+            dock = dock.filterNotNull(),
+        )
+    }
+
+    fun remove(l: Layout, from: Place): Layout = Draft(l).apply { take(from) }.done()
+
+    /**
+     * Puts [item] with its top left at [x],[y]. Whatever was there moves to where the item came from,
+     * or to the nearest gap.
+     */
+    fun toCell(l: Layout, from: Place, item: Item, page: Int, x: Int, y: Int): Layout? {
+        val grid = l.pages[page].copy(items = emptyList())
+        if (item.w > grid.cols || item.h > grid.rows) return null
+        val put = item.copy(x = x.coerceIn(0, grid.cols - item.w), y = y.coerceIn(0, grid.rows - item.h))
+        val d = Draft(l)
+        val old = (from as? Place.Cell)?.takeIf { it.page == page }?.let { l.pages[page].items[it.index] }
+        d.take(from)
+        val items = d.pages[page]
+        val pushed = items.indices.filter { items[it]?.overlaps(put) == true }
+        val moving = pushed.map { items[it]!! }
+        pushed.forEach { items[it] = null }
+        items += put
+        for (m in moving) {
+            val now = grid.copy(items = items.filterNotNull())
+            val spot = old?.let { m.copy(x = it.x, y = it.y) }?.takeIf { now.fits(it) } ?: nearest(now, m) ?: return null
+            items += spot
+        }
+        return d.done()
+    }
+
+    private fun nearest(p: Page, item: Item): Item? {
+        var best: Item? = null
+        var least = Int.MAX_VALUE
+        for (y in 0..p.rows - item.h) for (x in 0..p.cols - item.w) {
+            val far = (x - item.x) * (x - item.x) + (y - item.y) * (y - item.y)
+            val spot = item.copy(x = x, y = y)
+            if (far < least && p.fits(spot)) {
+                best = spot
+                least = far
+            }
+        }
+        return best
+    }
+
+    /** Drops an app on the item at [index]: two apps become a folder called [name]; a folder takes it in. */
+    fun onto(l: Layout, from: Place, app: String, page: Int, index: Int, name: String): Layout? {
+        if (from == Place.Cell(page, index)) return null
+        if (from is Place.InFolder && from.page == page && from.index == index) return null
+        val target = l.pages[page].items[index]
+        val new = when (target.type) {
+            "app" -> if (target.app == app) return null else Item("folder", target.x, target.y, target.w, target.h, text = name, apps = listOf(target.app!!, app))
+            "folder" -> target.copy(apps = (target.apps - app) + app)
+            else -> return null
+        }
+        return Draft(l).apply { take(from); pages[page][index] = new }.done()
+    }
+
+    fun toDock(l: Layout, from: Place, app: String, index: Int): Layout? {
+        val d = Draft(l)
+        d.take(from)
+        if (from !is Place.Dock && app in l.dock) return null
+        d.dock.add(index.coerceIn(0, d.dock.size), app)
+        return if (d.dock.count { it != null } > DOCK_SIZE) null else d.done()
+    }
+
+    /** Moves an app to position [to] inside its own folder. */
+    fun reorder(l: Layout, from: Place.InFolder, to: Int): Layout {
+        val f = l.pages[from.page].items[from.index]
+        val apps = (f.apps - from.app).toMutableList().apply { add(to.coerceIn(0, size), from.app) }
+        return replace(l, from.page, from.index, f.copy(apps = apps))
+    }
+
+    fun rename(l: Layout, page: Int, index: Int, name: String) = replace(l, page, index, l.pages[page].items[index].copy(text = name))
+
+    fun resize(l: Layout, at: Place.Cell, w: Int, h: Int): Layout? {
+        val item = l.pages[at.page].items[at.index]
+        if (w < 1 || h < 1) return null
+        return toCell(l, at, item.copy(w = w, h = h), at.page, item.x, item.y)
+    }
+
+    /** Adds to the first gap from [page] on, making a new page if everything is full. Null once no page can be added. */
+    fun add(l: Layout, item: Item, page: Int): Layout? {
+        for (i in page until l.pages.size) {
+            val spot = l.pages[i].place(item) ?: continue
+            return l.copy(pages = l.pages.mapIndexed { j, p -> if (j == i) p.copy(items = p.items + spot) else p })
+        }
+        if (l.pages.size >= PAGES) return null
+        val more = newPage(l)
+        return more.copy(pages = more.pages.dropLast(1) + more.pages.last().let { it.copy(items = listOf(item.copy(x = 0, y = 0))) })
+    }
+
+    /** Everything directly on the home screen, in the dock or in a folder. */
+    fun apps(l: Layout): Set<String> = (l.dock + l.pages.flatMap { p -> p.items.flatMap { if (it.type == "app") listOf(it.app!!) else if (it.type == "folder") it.apps else emptyList() } }).toSet()
+
+    /** Makes the apps on the screen exactly [wanted], leaving the ones already there in place. Null if they don't fit. */
+    fun choose(l: Layout, wanted: List<String>, page: Int): Layout? {
+        val keep = wanted.toSet()
+        var new: Layout = l.copy(
+            dock = l.dock.filter { it in keep },
+            pages = l.pages.map { p ->
+                p.copy(items = p.items.mapNotNull { i ->
+                    when (i.type) {
+                        "app" -> i.takeIf { it.app in keep }
+                        "folder" -> i.copy(apps = i.apps.filter { it in keep }).takeIf { it.apps.isNotEmpty() }
+                        else -> i
+                    }
+                })
+            },
+        )
+        for (id in wanted - apps(l)) new = add(new, Item("app", 0, 0, 1, 1, app = id), page) ?: return null
+        return new
+    }
+
+    /** Rearranges the single apps so the most used come first. Folders, widgets and the dock stay. */
+    fun sort(l: Layout, order: List<String>): Layout {
+        val rank = order.withIndex().associate { it.value to it.index }
+        fun small(i: Item) = i.type == "app" && i.w == 1 && i.h == 1
+        val sorted = l.pages.flatMap { it.items.filter(::small) }.sortedBy { rank[it.app] ?: Int.MAX_VALUE }.iterator()
+        return l.copy(pages = l.pages.map { p ->
+            val spots = p.items.filter(::small).sortedWith(compareBy({ it.y }, { it.x })).associateWith { s -> sorted.next().copy(x = s.x, y = s.y) }
+            p.copy(items = p.items.map { spots[it] ?: it })
+        })
+    }
+
+    /** Gives every page a new grid. What no longer fits moves to the nearest gap, or on to later pages. */
+    fun regrid(l: Layout, cols: Int, rows: Int): Layout? {
+        val left = mutableListOf<Pair<Int, Item>>()
+        val pages = l.pages.mapIndexed { n, p ->
+            var now = Page(cols, rows, emptyList())
+            // Big things first; they are hardest to place.
+            for (i in p.items.sortedByDescending { it.w * it.h }) {
+                val w = if (i.w == p.cols && i.type != "app") cols else minOf(i.w, cols)
+                val h = minOf(i.h, rows)
+                val fit = i.copy(w = w, h = h, x = i.x.coerceIn(0, cols - w), y = i.y.coerceIn(0, rows - h))
+                val spot = nearest(now, fit)
+                if (spot == null) left += n to fit else now = now.copy(items = now.items + spot)
+            }
+            now
+        }
+        var new = l.copy(pages = pages)
+        for ((n, i) in left) new = add(new, i, n) ?: return null
+        return new
+    }
+
+    fun newPage(l: Layout) = l.copy(pages = l.pages + l.pages.last().copy(items = emptyList()))
+
+    /** Pages left empty after editing disappear. */
+    fun tidy(l: Layout) = l.copy(pages = l.pages.filter { it.items.isNotEmpty() }.ifEmpty { l.pages.take(1) })
+
+    private fun replace(l: Layout, page: Int, index: Int, item: Item) = l.copy(
+        pages = l.pages.mapIndexed { i, p -> if (i == page) p.copy(items = p.items.mapIndexed { j, o -> if (j == index) item else o }) else p },
+    )
+}

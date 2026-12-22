@@ -4,6 +4,7 @@ import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
 import android.graphics.Bitmap
@@ -49,6 +50,14 @@ class Apps(private val context: Context) {
 
     operator fun get(id: String): App? = byId[id]
 
+    private var pack: IconPack? = null
+
+    /** An icon pack's package name, or empty for the apps' own icons. */
+    fun usePack(pkg: String) {
+        pack = if (pkg.isEmpty()) null else IconPack.load(context, pkg)
+        icons.clear()
+    }
+
     fun reload() {
         icons.clear()
         val seen = HashSet<String>()
@@ -85,6 +94,41 @@ class Apps(private val context: Context) {
         context.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:" + app.component.packageName)))
     }
 
+    /** The phone's own word for this kind of app, such as "Games". Used to name new folders. */
+    fun category(id: String): String? = try {
+        ApplicationInfo.getCategoryTitle(context, this[id]!!.info.applicationInfo.category)?.toString()
+    } catch (_: Exception) {
+        null
+    }
+
+    fun removable(app: App) = try {
+        app.info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM == 0
+    } catch (_: Exception) {
+        true
+    }
+
+    /** What the app offers when held, such as "New message". Android only tells the default launcher. */
+    fun shortcuts(app: App): List<Pair<String, () -> Unit>> = try {
+        if (!service.hasShortcutHostPermission()) emptyList() else {
+            val query = LauncherApps.ShortcutQuery().setPackage(app.component.packageName)
+                .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST)
+            service.getShortcuts(query, Process.myUserHandle()).orEmpty().filter { it.isEnabled }.sortedBy { it.rank }.take(4)
+                .map { s -> s.shortLabel.toString() to { attempt { service.startShortcut(s, null, null) }; Unit } }
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    fun shortcutIcon(pkg: String, id: String, shape: String): Bitmap? = icons["$pkg/$id|$shape"] ?: try {
+        val query = LauncherApps.ShortcutQuery().setPackage(pkg).setShortcutIds(listOf(id)).setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
+        val info = service.getShortcuts(query, Process.myUserHandle())?.firstOrNull()
+        info?.let { service.getShortcutIconDrawable(it, 0) }?.let { draw(it, shape) }?.also { icons["$pkg/$id|$shape"] = it }
+    } catch (_: Exception) {
+        null
+    }
+
+    fun openShortcut(pkg: String, id: String) = attempt { service.startShortcut(pkg, id, null, null, Process.myUserHandle()) }
+
     private fun attempt(action: () -> Unit): Boolean = try {
         action()
         true
@@ -103,6 +147,7 @@ class Apps(private val context: Context) {
         .filter { it in byId }.distinct()
 
     fun icon(app: App, shape: String): Bitmap = icons.getOrPut(app.id + "|" + shape) {
+        pack?.icon(app.component)?.let { return@getOrPut draw(it, "original") }
         val raw = try {
             app.info.getBadgedIcon(0)
         } catch (_: Exception) {

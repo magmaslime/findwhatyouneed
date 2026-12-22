@@ -1,5 +1,6 @@
 package com.magmaslime.promptlauncher
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
@@ -10,6 +11,8 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
@@ -30,6 +33,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -38,12 +42,14 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -51,6 +57,8 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 class HomeActivity : Activity(), Blocks.Actions {
     private lateinit var apps: Apps
@@ -61,6 +69,10 @@ class HomeActivity : Activity(), Blocks.Actions {
     private lateinit var home: LinearLayout
     private lateinit var pager: FrameLayout
     private var views: List<PageView> = emptyList()
+    private lateinit var dock: LinearLayout
+
+    /** Position in the layout's dock, and its view. */
+    private var dockItems: List<Pair<Int, FrameLayout>> = emptyList()
     private var dots: Dots? = null
     private var backdrop: Drawable? = null
     private var insets = Rect()
@@ -75,6 +87,14 @@ class HomeActivity : Activity(), Blocks.Actions {
     private val folderOpen = Spring(0f, 0.38f, 0.82f) { placeFolder(it) }
     private val arrive = Spring(0f, 0.5f, 0.85f) { placeHome() }
     private var morph: Spring? = null
+    private var showing: Overlay? = null
+    private var overlayDepth = 0f
+
+    private lateinit var usage: Usage
+    private lateinit var widgets: HostedWidgets
+
+    /** Apps in the order they are likely to be wanted now. */
+    private var ranked: List<String> = emptyList()
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
@@ -102,12 +122,25 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         store = Store(this)
-        apps = Apps(this).apply { reload() }
+        apps = Apps(this).apply { usePack(store.iconPack); reload() }
+        usage = Usage(this, store)
+        ranked = Usage.rank(store.opens(), System.currentTimeMillis())
+        widgets = HostedWidgets(this) { add(it) }
         val saved = store.layout()
         screen = if (saved != null && store.preset >= Preset.VERSION) saved else {
             store.preset = Preset.VERSION
             Preset.build(apps.names, apps.favourites()).also { store.save(it, undoable = saved) }
         }
+
+        if (!store.upgraded) {
+            store.upgraded = true
+            val new = Preset.upgrade(screen, apps.ids)
+            if (new != screen) {
+                store.save(new, undoable = screen)
+                screen = new
+            }
+        }
+        widgets.tidy(store.widgets())
 
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -118,6 +151,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             // The home screen ignores the keyboard, which only ever belongs to the drawer in front of it.
             home.setPadding(i.stableInsetLeft, i.stableInsetTop, i.stableInsetRight, i.stableInsetBottom)
             drawer?.let { inset(it) }
+            folder?.setPadding(0, insets.top, 0, insets.bottom)
             i
         }
         home = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -151,6 +185,12 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     override fun onStart() {
         super.onStart()
+        widgets.start()
+        if (Store.changedElsewhere) {
+            Store.changedElsewhere = false
+            store.layout()?.let { screen = it; render() }
+        }
+        rankAgain()
         if (!away) return
         away = false
         // Coming back from an app: the home screen settles into place.
@@ -160,8 +200,11 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     override fun onStop() {
         super.onStop()
+        widgets.stop()
         away = true
         // Out of sight, so whatever the app was opened from can go without ceremony.
+        cancelDrag()
+        showing?.dismiss(atOnce = true)
         dropFolder()
         hideKeyboard()
         drawerOpen.snapTo(0f)
@@ -177,6 +220,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // The Home button was pressed.
+        showing?.dismiss()
         closeFolder()
         closeDrawer()
         if (editing) edit(false)
@@ -184,9 +228,34 @@ class HomeActivity : Activity(), Blocks.Actions {
         page = 0
     }
 
+    private fun rankAgain() {
+        thread(priority = Thread.MIN_PRIORITY) {
+            val now = usage.rank()
+            main.post {
+                if (isDestroyed) return@post
+                ranked = now
+                // Never swap icons under a finger that is moving things.
+                if (!editing && lifted == null) blocks.refresh()
+            }
+        }
+    }
+
+    private fun wanted() = (ranked + Preset.SUGGEST).distinct().filter { it !in store.hidden && it !in store.unsuggested }.mapNotNull { apps[it] }
+
+    override fun suggested(count: Int): List<App> {
+        val seen = screen.dock.toSet() + screen.pages.flatMap { p -> p.items.mapNotNull { if (it.type == "app") it.app else null } }
+        return wanted().filter { it.id !in seen }.take(count)
+    }
+
+    override fun widget(id: Int) = widgets.view(id)
+    override fun shortcut(item: Item) {
+        apps.openShortcut(item.app!!, item.shortcut!!)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            showing != null -> showing?.dismiss()
             folder != null -> closeFolder()
             drawerOpen.target > 0f -> closeDrawer()
             editing -> edit(false)
@@ -197,8 +266,8 @@ class HomeActivity : Activity(), Blocks.Actions {
     // ---- drawing the home screen
 
     /** Rebuilds the screen. With [glide], things that exist before and after travel to their new places. */
-    private fun render(glide: Boolean = false) {
-        val before = if (glide) positions() else emptyMap()
+    private fun render(glide: Boolean = false, dropped: Map<String, RectF> = emptyMap()) {
+        val before = if (glide) positions() + dropped else emptyMap()
         morph?.stop()
         page = page.coerceIn(0, screen.pages.lastIndex)
         val theme = screen.theme
@@ -221,10 +290,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         pager = FrameLayout(this).apply { clipChildren = false }
         home.addView(pager, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         views = screen.pages.map { p ->
-            PageView(this, p, blocks::build).also {
-                it.editing = editing
-                it.onDrop = ::drop
-                it.onPick = ::pick
+            PageView(this, p, editing, blocks::build).also {
                 pager.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).also { l -> l.setMargins(dp(10), dp(6), dp(10), 0) })
             }
         }
@@ -245,16 +311,25 @@ class HomeActivity : Activity(), Blocks.Actions {
                 it.setMargins(0, dp(4), 0, dp(8))
             })
         }
-        if (editing) home.addView(editBar(), LinearLayout.LayoutParams(MATCH_PARENT, dp(84)))
-        else {
-            val dock = screen.dock.mapNotNull { apps[it] }
-            if (dock.isNotEmpty()) home.addView(LinearLayout(this).apply {
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                clipChildren = false
-                background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = dp(34).toFloat() }
-                dock.forEach { addView(blocks.appView(it, null, labels = false), LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)) }
-            }, LinearLayout.LayoutParams(MATCH_PARENT, dp(84)).also { it.setMargins(dp(12), dp(4), dp(12), dp(8)) })
+        if (editing) home.addView(editBar(), 0, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)))
+        dock = LinearLayout(this).apply {
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            clipChildren = false
+            background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = dp(34).toFloat() }
         }
+        dockItems = screen.dock.withIndex().mapNotNull { (i, id) -> apps[id]?.let { i to blocks.docked(it) } }
+        dockItems.forEachIndexed { n, (_, v) ->
+            dock.addView(v, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            if (editing) {
+                v.addBadge()
+                v.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> v.placeBadge() }
+                v.wiggle(1.7f, n + 1)
+            }
+        }
+        if (dockItems.isNotEmpty() || editing) {
+            home.addView(dock, LinearLayout.LayoutParams(MATCH_PARENT, dp(84)).also { it.setMargins(dp(12), dp(4), dp(12), dp(8)) })
+        }
+        hideSource()
         if (!scroll.running) scroll.snapTo(page.toFloat()) else placePages(scroll.value)
         if (glide) glideFrom(before)
     }
@@ -276,6 +351,8 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun Item.identity() = when (type) {
         "app" -> "app:$app"
         "folder", "text" -> "$type:$text"
+        "widget" -> "widget:$widget"
+        "shortcut" -> "shortcut:$shortcut"
         else -> type
     }
 
@@ -350,22 +427,23 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun placeHome() {
         val drawer = drawerOpen.value.coerceIn(0f, 1f)
         val folder = folderOpen.value.coerceIn(0f, 1f)
-        val depth = maxOf(drawer, folder)
-        val scale = 1 - 0.07f * depth - 0.12f * arrive.value
+        val menu = overlayDepth.coerceIn(0f, 1f)
+        val depth = maxOf(drawer, folder, menu * 0.7f)
+        val scale = 1 - 0.07f * maxOf(drawer, folder) - 0.12f * arrive.value
         home.scaleX = scale
         home.scaleY = scale
-        home.alpha = ((1 - drawer * 1.15f) * (1 - 0.85f * folder) * (1 - 0.8f * arrive.value)).coerceIn(0f, 1f)
+        home.alpha = ((1 - drawer * 1.15f) * (1 - 0.85f * folder) * (1 - 0.35f * menu) * (1 - 0.8f * arrive.value)).coerceIn(0f, 1f)
         if (Build.VERSION.SDK_INT >= 31) {
             val r = depth * dp(22)
             home.setRenderEffect(if (r < 1f) null else RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
         }
     }
 
-    private fun apply(new: Layout) {
+    private fun apply(new: Layout, dropped: Map<String, RectF> = emptyMap()) {
         store.save(new, undoable = screen)
         screen = new
         dropDrawer()
-        render(glide = true)
+        render(glide = true, dropped)
     }
 
     private fun undo() {
@@ -379,12 +457,22 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private fun edit(on: Boolean) {
         editing = on
+        if (!on) {
+            val tidy = Edit.tidy(screen)
+            if (tidy != screen) {
+                screen = tidy
+                store.save(tidy, null)
+            }
+        }
         render(glide = true)
+        if (page.toFloat() != scroll.target) goTo(page)
     }
 
     // ---- Blocks.Actions
 
-    override fun open(app: App, from: View) = launch(app, from)
+    override fun open(app: App, from: View) {
+        if (!editing) launch(app, from)
+    }
     override fun ask() = showAsk()
     override fun drawer(search: Boolean) = openDrawer(search)
 
@@ -394,42 +482,71 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     // ---- folders
 
-    private var folder: View? = null
+    private var folder: FrameLayout? = null
     private var folderPanel: View? = null
+    private var folderGrid: GridView? = null
+    private var folderName: EditText? = null
     private var folderFrom = RectF()
+    private var folderAt = Place.Cell(0, 0)
+
+    private fun folderItem() = screen.pages.getOrNull(folderAt.page)?.items?.getOrNull(folderAt.index)?.takeIf { it.type == "folder" }
+    private fun folderApps() = folderItem()?.apps.orEmpty().mapNotNull { apps[it] }
 
     override fun openFolder(item: Item, from: View) {
-        if (folder != null) return
-        val inside = item.apps.mapNotNull { apps[it] }
+        val index = screen.pages[page].items.indexOf(item)
+        if (folder != null || index < 0) return
+        folderAt = Place.Cell(page, index)
         folderFrom = from.inWindow()
-        val rows = (inside.size + 3) / 4
+        val rows = (folderApps().size + 3) / 4
+        val title = EditText(this).apply {
+            setText(item.text ?: "Folder")
+            textSize = 28f
+            gravity = Gravity.CENTER
+            background = null
+            isSingleLine = true
+            setTextColor(Color.WHITE)
+            contentDescription = "Folder name"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setPadding(0, 0, 0, dp(14))
+            setOnEditorActionListener { _, _, _ -> saveName(); folder?.requestFocus(); hideKeyboard(this); true }
+        }
+        val grid = appGrid({ folderApps() }) { Place.InFolder(folderAt.page, folderAt.index, it.id) }.apply {
+            background = GradientDrawable().apply { setColor(0x59FFFFFF); cornerRadius = dp(32).toFloat() }
+            clipToOutline = true
+            setPadding(dp(12), dp(16), dp(12), dp(16))
+        }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
-            addView(TextView(context).apply {
-                text = item.text ?: "Folder"
-                textSize = 26f
-                gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-                setPadding(0, 0, 0, dp(14))
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(appGrid({ inside }).apply {
-                background = GradientDrawable().apply { setColor(0x59FFFFFF); cornerRadius = dp(32).toFloat() }
-                clipToOutline = true
-                setPadding(dp(12), dp(16), dp(12), dp(16))
-            }, LinearLayout.LayoutParams(MATCH_PARENT, minOf(rows * dp(102) + dp(24), root.height * 6 / 10)))
+            addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(grid, LinearLayout.LayoutParams(MATCH_PARENT, minOf(rows * dp(102) + dp(24), root.height * 6 / 10)))
         }
         val cover = FrameLayout(this).apply {
             setBackgroundColor(0x59000000)
+            isFocusableInTouchMode = true
             setOnClickListener { closeFolder() }
             addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER).also { it.setMargins(dp(22), 0, dp(22), 0) })
         }
         folder = cover
         folderPanel = panel
+        folderGrid = grid
+        folderName = title
         cover.alpha = 0f
         root.addView(cover, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        cover.requestFocus()
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeFolder(folderOpen.value) }
         folderOpen.animateTo(1f)
+    }
+
+    private fun saveName() {
+        val name = folderName?.text?.toString()?.trim().orEmpty()
+        val item = folderItem() ?: return
+        if (name.isEmpty() || name == item.text) return
+        val new = Edit.rename(screen, folderAt.page, folderAt.index, name)
+        store.save(new, undoable = screen)
+        screen = new
+        render()
     }
 
     private fun placeFolder(at: Float) {
@@ -446,7 +563,10 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     private fun closeFolder() {
-        if (folder == null) return
+        val f = folder ?: return
+        if (folderOpen.target == 0f) return
+        hideKeyboard(f)
+        saveName()
         folderOpen.animateTo(0f) { dropFolder() }
     }
 
@@ -454,6 +574,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         folder?.let { root.removeView(it) }
         folder = null
         folderPanel = null
+        folderGrid = null
+        folderName = null
         folderOpen.snapTo(0f)
     }
 
@@ -464,8 +586,19 @@ class HomeActivity : Activity(), Blocks.Actions {
             "drawer" -> openDrawer(false)
             "search" -> openDrawer(true)
             "ask" -> showAsk()
+            "notifications" -> pullDown()
             "none" -> Unit
             else -> apps[a.removePrefix("app:")]?.let { launch(it, null) }
+        }
+    }
+
+    /** Android has no public way to do this; launchers have always used this one. */
+    @SuppressLint("WrongConstant", "PrivateApi")
+    private fun pullDown() {
+        try {
+            Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(getSystemService("statusbar"))
+        } catch (_: Exception) {
+            toast("This phone doesn't allow that gesture")
         }
     }
 
@@ -484,16 +617,32 @@ class HomeActivity : Activity(), Blocks.Actions {
         private var fromPage = 0
         private var speed: VelocityTracker? = null
 
+        /** Something held down: moving on picks it up. */
+        private var armed: Held? = null
+        private var touched: Held? = null
+        private var editTouch = false
+        private var downTime = 0L
+        private var x = 0f
+        private var y = 0f
+
         /** True while the home screen itself is in front. */
-        private val active get() = folder == null && drawerOpen.target == 0f && !editing
+        private val front get() = folder == null && drawerOpen.target == 0f && showing == null
+        private val active get() = front && !editing
         private val drawerReach get() = height * 0.65f
 
         private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onLongPress(e: MotionEvent) {
-                if (!active || drag != Drag.NONE) return
-                held = true
-                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                showMenu()
+                if (!front || drag != Drag.NONE || lifted != null) return
+                val what = hit(e.x, e.y)
+                when {
+                    editing -> (what ?: return).let { if (e.y >= pagerTop()) hold(it) }
+                    what == null -> {
+                        held = true
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        edit(true)
+                    }
+                    else -> hold(what)
+                }
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -502,24 +651,64 @@ class HomeActivity : Activity(), Blocks.Actions {
             }
         })
 
+        /** A long press on [what]: shows its menu, or picks it straight up while editing. */
+        fun hold(what: Held) {
+            held = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (editing) lift(what, downX, downY, x, y) else {
+                armed = what
+                itemMenu(what)
+            }
+        }
+
+        private fun pagerTop() = pager.inWindow().top
+
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            x = ev.x
+            y = ev.y
+            if (lifted != null && ev.actionMasked != MotionEvent.ACTION_DOWN) {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> carry(x, y)
+                    MotionEvent.ACTION_UP -> drop()
+                    MotionEvent.ACTION_CANCEL -> cancelDrag()
+                }
+                super.dispatchTouchEvent(ev)
+                return true
+            }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     drag = Drag.NONE
                     decided = false
                     held = false
+                    armed = null
+                    cancelDrag()
+                    downTime = ev.eventTime
+                    editTouch = editing && front && ev.y >= pagerTop()
+                    touched = if (editTouch) hit(ev.x, ev.y) else null
                     downX = ev.x
                     downY = ev.y
                     fromPage = page
                     speed?.recycle()
                     speed = VelocityTracker.obtain()
                     // Catch a page that is still visibly moving.
-                    if (active && scroll.running && abs(scroll.value - scroll.target) > 0.02f) grab(Drag.PAGES, ev)
+                    if (front && scroll.running && abs(scroll.value - scroll.target) > 0.02f) grab(Drag.PAGES, ev)
                 }
-                MotionEvent.ACTION_MOVE -> if (!decided && !held) decide(ev)
+                MotionEvent.ACTION_MOVE -> {
+                    val a = armed
+                    if (a != null) {
+                        if (maxOf(abs(ev.x - downX), abs(ev.y - downY)) > slop) {
+                            armed = null
+                            lift(a, downX, downY, x, y)
+                        }
+                    } else if (!decided && !held) decide(ev)
+                }
+                MotionEvent.ACTION_UP -> if (editTouch && !decided && !held) {
+                    held = true
+                    tapped(touched, ev.x, ev.y)
+                }
             }
             speed?.addMovement(ev)
-            if (active) detector.onTouchEvent(ev)
+            if (front) detector.onTouchEvent(ev)
             if (drag != Drag.NONE) when (ev.actionMasked) {
                 MotionEvent.ACTION_MOVE -> move(ev)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> release(ev)
@@ -533,20 +722,39 @@ class HomeActivity : Activity(), Blocks.Actions {
             val dy = ev.y - downY
             if (maxOf(abs(dx), abs(dy)) <= slop) return
             decided = true
+            if (scrubber?.let { drawerOpen.target > 0f && it.inWindow().contains(downX, downY) } == true) return
             val sideways = abs(dx) > abs(dy)
             when {
+                editTouch -> {
+                    val t = touched
+                    val flick = sideways && views.size > 1 && ev.eventTime - downTime < 130
+                    if (t != null && !flick) {
+                        held = true
+                        lift(t, downX, downY, x, y)
+                    } else if (sideways) grab(Drag.PAGES, ev)
+                }
                 active && sideways -> grab(Drag.PAGES, ev)
+                active && scrolls(downX, downY) -> Unit
                 active && dy < 0 && screen.gestures["swipeUp"] == "drawer" -> {
                     buildDrawer()
                     grab(Drag.DRAWER, ev)
                 }
                 active -> grab(Drag.OTHER, ev)
                 // Pull the drawer down once its list is at the top.
-                folder == null && drawerOpen.target > 0f && !sideways && dy > 0 && drawerGrid?.canScrollVertically(-1) != true -> {
+                folder == null && showing == null && drawerOpen.target > 0f && !sideways && dy > 0 && drawerGrid?.canScrollVertically(-1) != true -> {
                     hideKeyboard()
                     grab(Drag.DRAWER, ev)
                 }
             }
+        }
+
+        /** True over a list inside another app's widget, which then gets the finger to itself. */
+        private fun scrolls(x: Float, y: Float): Boolean {
+            val h = hit(x, y) ?: return false
+            if (h.item.type != "widget") return false
+            fun look(v: View): Boolean = v.inWindow().contains(x, y) &&
+                (v.canScrollVertically(1) || v.canScrollVertically(-1) || (v is ViewGroup && (0 until v.childCount).any { look(v.getChildAt(it)) }))
+            return look(h.icon)
         }
 
         private fun grab(what: Drag, ev: MotionEvent) {
@@ -582,7 +790,7 @@ class HomeActivity : Activity(), Blocks.Actions {
                     goTo(to, v.coerceIn(-12f, 12f))
                     // Pulling past the last page brings in all apps, like the App Library.
                     val pulled = from - (ev.x - downX) / width - views.lastIndex
-                    if (fromPage == views.lastIndex && ev.actionMasked == MotionEvent.ACTION_UP && pulled > 0.3f) openDrawer(false)
+                    if (!editing && fromPage == views.lastIndex && ev.actionMasked == MotionEvent.ACTION_UP && pulled > 0.3f) openDrawer(false)
                 }
                 Drag.DRAWER -> {
                     val v = -s.yVelocity / drawerReach
@@ -599,22 +807,10 @@ class HomeActivity : Activity(), Blocks.Actions {
             held = true
         }
 
-        override fun onInterceptTouchEvent(ev: MotionEvent) = drag != Drag.NONE || held
+        override fun onInterceptTouchEvent(ev: MotionEvent) = drag != Drag.NONE || held || editTouch || lifted != null
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(ev: MotionEvent) = true
-    }
-
-    private fun showMenu() {
-        val options = listOf<Pair<String, () -> Unit>>(
-            "Ask Claude" to { showAsk() },
-            "Move things by hand" to { edit(true) },
-            "Undo last change" to { undo() },
-            "Paste a layout" to { paste() },
-            "Change wallpaper" to { startSafely(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
-            "Settings" to { showSettings() },
-        )
-        AlertDialog.Builder(this).setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }.show()
     }
 
     private fun startSafely(i: Intent) = try {
@@ -624,74 +820,530 @@ class HomeActivity : Activity(), Blocks.Actions {
         false
     }
 
+    // ---- menus
+
+    private fun <T : Overlay> front(o: T): T {
+        showing?.dismiss(atOnce = true)
+        showing = o
+        o.show(root)
+        return o
+    }
+
+    private fun pop(anchor: RectF, picture: Bitmap?, choices: List<Choice>) {
+        lateinit var menu: PopMenu
+        menu = PopMenu(this, anchor, picture, insets, choices, { overlayDepth = it; placeHome() }) { if (showing === menu) showing = null }
+        front(menu)
+    }
+
+    private fun itemMenu(h: Held) {
+        val app = h.item.app?.let { apps[it] }
+        val from = h.from
+        val list = mutableListOf<Choice>()
+        if (app != null) {
+            apps.shortcuts(app).forEach { (name, start) -> list += Choice(name, R.drawable.ic_apps, action = start) }
+            if (from == Place.New) list += Choice("Add to Home Screen", R.drawable.ic_plus) { closeDrawer(); add(h.item) }
+            if (from is Place.Cell) list += Choice("Rename", R.drawable.ic_edit) { rename(from) }
+            if (from == Place.New) {
+                if (h.suggested) list += Choice("Don't Suggest", R.drawable.ic_hide) { store.unsuggested += app.id; blocks.refresh() }
+                else list += Choice("Hide App", R.drawable.ic_hide) {
+                    store.hidden += app.id
+                    dropDrawer()
+                    blocks.refresh()
+                    toast("Hidden. Bring it back in Settings.")
+                }
+            }
+            list += Choice("App Info", R.drawable.ic_info) { apps.details(app) }
+        }
+        if (from is Place.Cell && h.item.type == "folder") {
+            list += Choice("Rename Folder", R.drawable.ic_edit) {
+                views.getOrNull(from.page)?.let { openFolder(h.item, it.frame(from.index).anchor) }
+                folderName?.let { f ->
+                    f.requestFocus()
+                    f.selectAll()
+                    f.post { getSystemService(InputMethodManager::class.java).showSoftInput(f, 0) }
+                }
+            }
+        }
+        if (from is Place.Cell && app == null && h.item.type != "folder" && h.item.type != "shortcut") {
+            fun size(name: String, icon: Int, dw: Int, dh: Int) {
+                val now = screen.pages[from.page].items[from.index]
+                val new = Edit.resize(screen, from, now.w + dw, now.h + dh) ?: return
+                list += Choice(name, icon) { apply(new) }
+            }
+            size("Wider", R.drawable.ic_wide, 1, 0)
+            size("Narrower", R.drawable.ic_wide, -1, 0)
+            size("Taller", R.drawable.ic_tall, 0, 1)
+            size("Shorter", R.drawable.ic_tall, 0, -1)
+        }
+        if (from != Place.New && !editing) list += Choice("Edit Home Screen", R.drawable.ic_apps) { closeFolder(); edit(true) }
+        if (from != Place.New) {
+            list += Choice(if (from is Place.InFolder) "Remove from Folder" else "Remove from Home Screen", R.drawable.ic_remove, danger = true) { remove(from) }
+        }
+        if (app != null && apps.removable(app)) list += Choice("Uninstall", R.drawable.ic_trash, danger = true) { apps.uninstall(app) }
+        pop(h.rect, h.picture, list)
+    }
+
+    private fun rename(at: Place.Cell) {
+        val item = screen.pages[at.page].items[at.index]
+        val field = EditText(this).apply { setText(item.text ?: apps[item.app!!]?.label); isSingleLine = true; selectAll() }
+        val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(field) }
+        AlertDialog.Builder(this).setTitle("Rename").setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val pages = screen.pages.mapIndexed { i, p ->
+                    if (i != at.page) p else p.copy(items = p.items.map { if (it == item) it.copy(text = field.text.toString().trim().ifEmpty { null }) else it })
+                }
+                apply(screen.copy(pages = pages))
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun moreMenu(from: View) = pop(
+        from.inWindow(), null,
+        listOf(
+            Choice("Ask Claude", R.drawable.ic_ask) { showAsk() },
+            Choice("Change Wallpaper", R.drawable.ic_image) { startSafely(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
+            Choice("Paste a Layout", R.drawable.ic_paste) { paste() },
+            Choice("Settings", R.drawable.ic_settings) { settings() },
+        ),
+    )
+
     // ---- editing by hand
 
     private fun editBar() = LinearLayout(this).apply {
-        gravity = Gravity.CENTER
-        setBackgroundColor(0xCC26221E.toInt())
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(14), dp(6), dp(14), dp(2))
+        fun glass() = GradientDrawable().apply { setColor(0x8C505055.toInt()); cornerRadius = dp(18).toFloat() }
+        fun button(name: String, icon: Int, action: (View) -> Unit) = addView(ImageView(context).apply {
+            setImageResource(icon)
+            setPadding(dp(15), dp(8), dp(15), dp(8))
+            background = glass()
+            contentDescription = name
+            setOnClickListener { action(it) }
+        }, LinearLayout.LayoutParams(dp(50), dp(36)).also { it.marginEnd = dp(8) })
+        button("Add", R.drawable.ic_plus) { gallery() }
+        button("Undo", R.drawable.ic_undo) { undo() }
+        button("More", R.drawable.ic_more) { moreMenu(it) }
+        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         addView(TextView(context).apply {
-            text = "Drag to move. Tap to resize or remove."
-            setTextColor(Color.WHITE)
-            setPadding(dp(16), 0, dp(8), 0)
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        addView(Button(context).apply {
             text = "Done"
+            textSize = 16f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(18), 0, dp(18), 0)
+            background = glass()
             setOnClickListener { edit(false) }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)))
+    }
+
+    /** Everything that can be added besides apps, shown as it will look. */
+    private fun gallery() {
+        lateinit var sheet: Sheet
+        val look = Blocks(this, apps, screen.theme.copy(text = "#FFFFFF", labels = false), this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun card(name: String, shown: View, high: Int, action: () -> Unit) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Preview(context).apply {
+                background = GradientDrawable().apply { setColor(0x1FFFFFFF); cornerRadius = dp(22).toFloat() }
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                contentDescription = "Add $name"
+                addView(shown, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                setOnClickListener { sheet.dismiss(); action() }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, dp(high)))
+            addView(TextView(context).apply {
+                text = name
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(0xB3FFFFFF.toInt())
+                setPadding(0, dp(6), 0, dp(14))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        fun row(vararg cards: View) = list.addView(LinearLayout(this).apply {
+            cards.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).also { l -> l.setMargins(dp(6), 0, dp(6), 0) }) }
         })
-    }
-
-    private fun setItems(change: (Page) -> Page?): Boolean {
-        val new = change(screen.pages[page])
-        if (new == null) toast("There's no room for that") else
-            apply(screen.copy(pages = screen.pages.mapIndexed { i, p -> if (i == page) new else p }))
-        return new != null
-    }
-
-    private fun drop(i: Int, x: Int, y: Int): Boolean {
-        val p = screen.pages[page]
-        val item = p.items[i]
-        val moved = item.copy(x = x.coerceIn(0, p.cols - item.w), y = y.coerceIn(0, p.rows - item.h))
-        if (moved == item) return false
-        val hit = p.items.withIndex().filter { (j, o) -> j != i && o.overlaps(moved) }
-        return setItems {
-            when {
-                hit.isEmpty() -> p.copy(items = p.items.mapIndexed { j, o -> if (j == i) moved else o })
-                // Dropped on something the same size: trade places.
-                hit.size == 1 && hit[0].value.w == item.w && hit[0].value.h == item.h -> {
-                    val o = hit[0]
-                    p.copy(items = p.items.mapIndexed { j, k ->
-                        when (j) {
-                            i -> item.copy(x = o.value.x, y = o.value.y)
-                            o.index -> k.copy(x = item.x, y = item.y)
-                            else -> k
-                        }
-                    })
+        fun symbol(icon: Int) = ImageView(this).apply {
+            setImageResource(icon)
+            setColorFilter(Color.WHITE)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        fun block(name: String, item: Item, high: Int) = card(name, look.build(item), high) {
+            add(item.copy(w = minOf(item.w, screen.pages[page].cols)))
+        }
+        row(
+            card("Apps", symbol(R.drawable.ic_apps), 72) { chooseApps() },
+            card("Widgets", symbol(R.drawable.ic_widgets), 72) { chooseWidget() },
+            card("Page", symbol(R.drawable.ic_plus), 72) {
+                if (screen.pages.size >= Edit.PAGES) toast("That's the most pages there can be") else {
+                    apply(Edit.newPage(screen))
+                    goTo(views.lastIndex)
                 }
-                else -> null
+            },
+        )
+        row(block("Suggestions", Item("suggestions", 0, 0, 4, 1), 104))
+        row(block("Calendar", Item("calendar", 0, 0, 2, 2), 150), block("Clock", Item("analog", 0, 0, 2, 2), 150))
+        row(block("Time", Item("clock", 0, 0, 4, 1), 84), block("Date", Item("date", 0, 0, 4, 1), 84))
+        row(block("Battery", Item("battery", 0, 0, 2, 1), 84), card("Text", look.build(Item("text", 0, 0, 4, 1, text = "Abc")), 84) { askText() })
+        row(block("Search bar", Item("search", 0, 0, 4, 1), 84))
+        row(block("Ask Claude", Item("ask", 0, 0, 4, 1), 84))
+        sheet = sheet("Add to Home Screen", list)
+    }
+
+    private fun sheet(title: String, content: View, done: (() -> Unit)? = null): Sheet {
+        lateinit var s: Sheet
+        s = Sheet(this, title, insets.bottom, content, done, { overlayDepth = it; placeHome() }) { if (showing === s) showing = null }
+        return front(s)
+    }
+
+    /** Ticks for everything on the home screen, with the apps used most next. */
+    private fun chooseApps() {
+        val before = Edit.apps(screen).filter { it in apps.ids }.toSet()
+        val suggestions = wanted().filter { it.id !in before }.take(10)
+        val later = suggestions.map { it.id }.toSet()
+        val here = apps.all.filter { it.id in before }
+        val often = ranked.take(10).toSet()
+        val known = ranked.toSet()
+        lateinit var s: Sheet
+        fun title(n: Int) = if (n == 1) "1 app selected" else "$n apps selected"
+        val list = TickList(
+            this,
+            listOf("On your home screen" to here, "Suggestions" to suggestions, "All apps" to apps.all.filter { it.id !in before && it.id !in later && it.id !in store.hidden }),
+            before, { apps.icon(it, screen.theme.iconShape) },
+            { if (it.id in often) "Often used" else if (known.size >= 15 && it.id !in known) "Rarely used" else null },
+        ) { s.heading.text = title(it.size) }
+        s = sheet(title(before.size), list) {
+            // In the order they are used, so the best ones get the first gaps.
+            val order = ranked + apps.all.map { it.id }
+            val new = Edit.choose(screen, order.distinct().filter { it in list.ticked }, page)
+            if (new == null) toast("There isn't room for that many") else if (new != screen) apply(new)
+        }
+    }
+
+    private fun chooseWidget() {
+        val all = widgets.all()
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lateinit var s: Sheet
+        val grid = screen.pages[page]
+        val cellW = views[page].width / grid.cols.toFloat()
+        val cellH = views[page].height / grid.rows.toFloat()
+        val previews = mutableListOf<Pair<android.appwidget.AppWidgetProviderInfo, ImageView>>()
+        fun name(pkg: String) = apps[pkg]?.label ?: try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Exception) {
+            pkg
+        }
+        for ((app, list) in all.groupBy { name(it.provider.packageName) }.toSortedMap(String.CASE_INSENSITIVE_ORDER)) {
+            rows.addView(TextView(this).apply {
+                text = app
+                textSize = 13f
+                setTextColor(0x99FFFFFF.toInt())
+                setPadding(dp(10), dp(14), 0, dp(7))
+            })
+            for (info in list) rows.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply { setColor(0x1FFFFFFF); cornerRadius = dp(20).toFloat() }
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                val picture = ImageView(context)
+                previews += info to picture
+                val (w, h) = widgets.cells(info, cellW, cellH, grid.cols, grid.rows)
+                val title = info.loadLabel(packageManager)
+                addView(picture, LinearLayout.LayoutParams(dp(96), dp(72)).also { it.marginEnd = dp(14) })
+                addView(TextView(context).apply { text = title; textSize = 16f; setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(TextView(context).apply { text = "$w × $h"; textSize = 14f; setTextColor(0x99FFFFFF.toInt()) })
+                contentDescription = title
+                setOnClickListener { s.dismiss(); widgets.add(info, cellW, cellH, grid.cols, grid.rows) }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.bottomMargin = dp(8) })
+        }
+        if (all.isEmpty()) rows.addView(TextView(this).apply { text = "No installed app offers a widget."; setTextColor(Color.WHITE); setPadding(dp(10), dp(14), 0, 0) })
+        s = sheet("Widgets", rows)
+        // Pictures can be slow to load, so they appear as they are ready.
+        thread {
+            for ((info, view) in previews) {
+                val d = try {
+                    info.loadPreviewImage(this, 0) ?: info.loadIcon(this, 0)
+                } catch (_: Exception) {
+                    null
+                }
+                main.post { view.setImageDrawable(d) }
             }
         }
     }
 
-    private fun pick(i: Int) {
-        fun resize(dw: Int, dh: Int) = setItems { p ->
-            val new = p.items[i].let { it.copy(w = it.w + dw, h = it.h + dh) }
-            if (p.fits(new, ignore = i)) p.copy(items = p.items.mapIndexed { j, o -> if (j == i) new else o }) else null
-        }
-        val options = arrayOf("Wider", "Narrower", "Taller", "Shorter", "Remove")
-        AlertDialog.Builder(this).setItems(options) { _, o ->
-            when (o) {
-                0 -> resize(1, 0)
-                1 -> resize(-1, 0)
-                2 -> resize(0, 1)
-                3 -> resize(0, -1)
-                else -> setItems { p -> p.copy(items = p.items.filterIndexed { j, _ -> j != i }) }
+    private fun askText() {
+        val field = EditText(this).apply { hint = "Your text" }
+        val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(field) }
+        AlertDialog.Builder(this).setTitle("Add text").setView(box)
+            .setPositiveButton("Add") { _, _ ->
+                val words = field.text.toString().trim()
+                if (words.isNotEmpty()) add(Item("text", 0, 0, minOf(4, screen.pages[page].cols), 1, text = words))
             }
-        }.show()
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun add(item: Item) {
+        val counts = screen.pages.map { it.items.size }
+        val new = Edit.add(screen, item, page)
+        if (new == null) {
+            toast("Every page is full")
+            return
+        }
+        apply(new)
+        goTo(new.pages.indices.first { it >= counts.size || new.pages[it].items.size > counts[it] })
+    }
+
+    private fun remove(from: Place) {
+        apply(Edit.remove(screen, from))
+        if (from is Place.InFolder) if (folderItem() == null) closeFolder() else refreshFolder()
+    }
+
+    private fun refreshFolder() = (folderGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged()
+
+    /** A tap while editing: the minus removes, a folder opens, a widget shows its sizes, empty space finishes. */
+    private fun tapped(h: Held?, x: Float, y: Float) {
+        if (h == null) {
+            edit(false)
+            return
+        }
+        val badge = h.frame?.badgeCentre()
+        when {
+            badge != null && hypot(badge.first - x, badge.second - y) < dp(22) -> remove(h.from)
+            h.item.type == "folder" -> openFolder(h.item, h.icon)
+            h.item.type != "app" -> itemMenu(h)
+        }
+    }
+
+    // ---- dragging
+
+    /** Something that can be picked up, measured and photographed where it was. */
+    private inner class Held(val from: Place, val item: Item, val frame: FrameLayout?, val icon: View, val suggested: Boolean = false) {
+        val rect = icon.inWindow()
+        private val outer = (frame ?: icon).inWindow()
+
+        // The name hangs below the icon, so the middle of the cell isn't the middle of the icon.
+        val shiftX = if (from is Place.Cell) outer.centerX() - rect.centerX() else 0f
+        val shiftY = if (from is Place.Cell) outer.centerY() - rect.centerY() else dp(13).toFloat()
+        val picture: Bitmap? = if (icon.width > 0 && icon.height > 0) {
+            Bitmap.createBitmap(icon.width, icon.height, Bitmap.Config.ARGB_8888).also {
+                // A badge hangs over the edge and would be cut off.
+                val badge = icon.foreground
+                icon.foreground = null
+                icon.draw(Canvas(it))
+                icon.foreground = badge
+            }
+        } else null
+    }
+
+    private sealed interface Target {
+        data class Onto(val index: Int) : Target
+        data class Cell(val x: Int, val y: Int) : Target
+        data class Dock(val index: Int) : Target
+        data class InFolder(val position: Int) : Target
+    }
+
+    private var lifted: Held? = null
+    private var ghost: ImageView? = null
+    private var target: Target? = null
+    private var gripX = 0f
+    private var gripY = 0f
+    private var turning = 0
+
+    private fun hit(x: Float, y: Float): Held? {
+        val v = views.getOrNull(page) ?: return null
+        v.page.items.forEachIndexed { i, item ->
+            val f = v.frame(i)
+            if (!f.inWindow().contains(x, y)) return@forEachIndexed
+            // A suggestion can be held, and dragged onto the screen, like any app.
+            if (!editing) (f.anchor as? Blocks.AppRow)?.shown?.firstOrNull { it.second.inWindow().contains(x, y) }?.let { (app, view) ->
+                return Held(Place.New, Item("app", 0, 0, 1, 1, app = app.id), null, view.anchor, suggested = true)
+            }
+            return Held(Place.Cell(page, i), item, f, f.anchor)
+        }
+        for ((i, f) in dockItems) if (f.inWindow().contains(x, y)) {
+            return Held(Place.Dock(i), Item("app", 0, 0, 1, 1, app = screen.dock[i]), f, f.anchor)
+        }
+        return null
+    }
+
+    /** Picks [h] up by the point first touched, so it stays under the finger that is now at [x],[y]. */
+    private fun lift(h: Held, downX: Float, downY: Float, x: Float, y: Float) {
+        showing?.dismiss(atOnce = true)
+        lifted = h
+        target = null
+        if (h.from == Place.New) closeDrawer()
+        if (!editing) edit(true) else hideSource()
+        gripX = (h.rect.centerX() - downX).coerceIn(-h.rect.width() / 2, h.rect.width() / 2)
+        gripY = (h.rect.centerY() - downY).coerceIn(-h.rect.height() / 2, h.rect.height() / 2)
+        ghost = ImageView(this).also {
+            it.setImageBitmap(h.picture)
+            root.addView(it, FrameLayout.LayoutParams(h.rect.width().toInt(), h.rect.height().toInt()))
+            it.animate().scaleX(1.12f).scaleY(1.12f).alpha(0.92f).setDuration(160).start()
+        }
+        carry(x, y)
+    }
+
+    /** The original stays invisible while its picture is being carried. */
+    private fun hideSource() {
+        val h = lifted ?: return
+        when (val f = h.from) {
+            is Place.Cell -> views.getOrNull(f.page)?.takeIf { f.index < it.childCount }?.frame(f.index)?.visibility = View.INVISIBLE
+            is Place.Dock -> dockItems.firstOrNull { it.first == f.index }?.second?.visibility = View.INVISIBLE
+            is Place.InFolder -> h.frame?.visibility = View.INVISIBLE
+            Place.New -> Unit
+        }
+    }
+
+    private fun carry(x: Float, y: Float) {
+        val h = lifted ?: return
+        val g = ghost ?: return
+        val cx = x + gripX
+        val cy = y + gripY
+        g.x = cx - h.rect.width() / 2
+        g.y = cy - h.rect.height() / 2
+
+        if (folder != null && folderOpen.target > 0f) {
+            val grid = folderGrid ?: return
+            val r = grid.inWindow()
+            if (r.contains(cx, cy)) {
+                val at = grid.pointToPosition((cx - r.left).toInt(), (cy - r.top).toInt())
+                target = Target.InFolder(if (at == GridView.INVALID_POSITION) folderApps().size else at)
+                return
+            }
+            // Carried out of the folder and on over the home screen.
+            closeFolder()
+        }
+        target = aim(h, cx, cy)
+        val v = views[page]
+        views.forEach { if (it !== v) it.light(null) }
+        when (val t = target) {
+            is Target.Onto -> {
+                val r = RectF(0f, 0f, v.frame(t.index).anchor.width * 1f, v.frame(t.index).anchor.height * 1f)
+                val a = v.frame(t.index).anchor.inWindow()
+                val o = v.inWindow()
+                r.offsetTo(a.left - o.left, a.top - o.top)
+                r.inset(-dp(9) * 1f, -dp(9) * 1f)
+                v.light(r)
+            }
+            is Target.Cell -> v.light(v.cell(t.x, t.y, h.item.w, h.item.h).apply { inset(dp(4) * 1f, dp(4) * 1f) })
+            else -> v.light(null)
+        }
+        val turn = when {
+            target is Target.Dock -> 0
+            x < dp(20) -> -1
+            x > root.width - dp(20) -> 1
+            else -> 0
+        }
+        if (turn != turning) {
+            turning = turn
+            main.removeCallbacks(turner)
+            if (turn != 0) main.postDelayed(turner, 450)
+        }
+    }
+
+    /** Held at the side of the screen: on to the next page, or a fresh one after the last. */
+    private val turner = object : Runnable {
+        override fun run() {
+            val h = lifted ?: return
+            if (page + turning < 0) return
+            if (page + turning > views.lastIndex) {
+                val alone = screen.pages[page].items.size == 1 && (h.from as? Place.Cell)?.page == page
+                if (screen.pages[page].items.isEmpty() || alone || screen.pages.size >= Edit.PAGES) return
+                screen = Edit.newPage(screen)
+                render()
+            }
+            goTo(page + turning)
+            main.postDelayed(this, 900)
+        }
+    }
+
+    private fun aim(h: Held, cx: Float, cy: Float): Target? {
+        val app = h.item.type == "app"
+        val d = dock.inWindow()
+        if (app && cy > d.top - dp(6)) {
+            val others = dockItems.filter { h.from != Place.Dock(it.first) }
+            return Target.Dock(others.firstOrNull { cx < it.second.inWindow().centerX() }?.first ?: screen.dock.size)
+        }
+        val v = views[page]
+        // Where the page is going, not where it is mid-turn.
+        val o = v.inWindow().apply { offset(-v.translationX, 0f) }
+        if (app) v.page.items.forEachIndexed { i, item ->
+            if ((item.type == "app" || item.type == "folder") && h.from != Place.Cell(page, i)) {
+                val r = v.frame(i).anchor.inWindow().apply { offset(-v.translationX, 0f) }
+                if (hypot(r.centerX() - cx, r.centerY() - cy) < dp(26)) return Target.Onto(i)
+            }
+        }
+        val cw = o.width() / v.page.cols
+        val ch = o.height() / v.page.rows
+        return Target.Cell(
+            ((cx + h.shiftX - o.left) / cw - h.item.w / 2f).roundToInt().coerceIn(0, maxOf(0, v.page.cols - h.item.w)),
+            ((cy + h.shiftY - o.top) / ch - h.item.h / 2f).roundToInt().coerceIn(0, maxOf(0, v.page.rows - h.item.h)),
+        )
+    }
+
+    private fun drop() {
+        val h = lifted ?: return
+        val g = ghost
+        val t = target
+        stopCarrying()
+        val app = h.item.app
+        val new = when (t) {
+            is Target.Cell -> Edit.toCell(screen, h.from, h.item, page, t.x, t.y)
+            is Target.Onto -> Edit.onto(screen, h.from, app!!, page, t.index, folderNameFor(screen.pages[page].items[t.index].app, app))
+            is Target.Dock -> Edit.toDock(screen, h.from, app!!, t.index)
+            is Target.InFolder -> (h.from as? Place.InFolder)?.let { Edit.reorder(screen, it, t.position) }
+            null -> null
+        }
+        if (new == null) {
+            if (t is Target.Dock && h.from !is Place.Dock) toast(if (app in screen.dock) "It's already in the dock" else "The dock is full")
+            flyBack(h, g)
+            return
+        }
+        root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        // The real item continues from where the picture was let go.
+        val cell = views[page].let { RectF(0f, 0f, it.width * h.item.w / it.page.cols * 1f, it.height * h.item.h / it.page.rows * 1f) }
+        val from = if (g != null && t is Target.Cell) {
+            cell.offsetTo(g.x + g.width / 2f + h.shiftX - cell.width() / 2, g.y + g.height / 2f + h.shiftY - cell.height() / 2)
+            mapOf(h.item.identity() to cell)
+        } else emptyMap()
+        h.frame?.visibility = View.VISIBLE
+        apply(new, from)
+        if (t is Target.InFolder) refreshFolder()
+        if (t is Target.Cell) root.removeView(g)
+        else g?.animate()?.scaleX(0.3f)?.scaleY(0.3f)?.alpha(0f)?.setDuration(170)?.withEndAction { root.removeView(g) }?.start()
+    }
+
+    private fun folderNameFor(a: String?, b: String?) = listOfNotNull(a, b).firstNotNullOfOrNull { apps.category(it) } ?: "Folder"
+
+    private fun flyBack(h: Held, g: ImageView?) {
+        val show = {
+            render()
+            h.frame?.visibility = View.VISIBLE
+            root.removeView(g)
+        }
+        if (g == null || h.from == Place.New || !ValueAnimator.areAnimatorsEnabled()) show()
+        else g.animate().x(h.rect.left).y(h.rect.top).scaleX(1f).scaleY(1f).setDuration(260)
+            .setInterpolator(DecelerateInterpolator(1.8f)).withEndAction { show() }.start()
+    }
+
+    private fun stopCarrying() {
+        main.removeCallbacks(turner)
+        turning = 0
+        lifted = null
+        ghost = null
+        target = null
+        views.forEach { it.light(null) }
+    }
+
+    private fun cancelDrag() {
+        val h = lifted ?: return
+        val g = ghost
+        stopCarrying()
+        h.frame?.visibility = View.VISIBLE
+        root.removeView(g)
+        render()
     }
 
     // ---- all apps
 
-    private fun appGrid(shown: () -> List<App>) = GridView(this).apply {
+    private fun appGrid(shown: () -> List<App>, place: (App) -> Place) = GridView(this).apply {
         numColumns = 4
         verticalSpacing = dp(8)
         setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -709,9 +1361,9 @@ class HomeActivity : Activity(), Blocks.Actions {
             override fun getView(i: Int, old: View?, parent: ViewGroup): View {
                 val app = shown()[i]
                 made[app.id]?.let { if (it.parent == null) return it }
-                return look.appView(app, null, labels = true).apply {
+                return look.docked(app, labels = true).apply {
                     layoutParams = android.widget.AbsListView.LayoutParams(MATCH_PARENT, dp(94))
-                    setOnLongClickListener { appMenu(app); true }
+                    getChildAt(0).setOnLongClickListener { root.hold(Held(place(app), Item("app", 0, 0, 1, 1, app = app.id), this, anchor)); true }
                     made[app.id] = this
                 }
             }
@@ -722,14 +1374,25 @@ class HomeActivity : Activity(), Blocks.Actions {
     private var drawerField: EditText? = null
     private var drawerGrid: GridView? = null
     private var drawerTop: LinearLayout? = null
+    private var scrubber: Scrubber? = null
 
     private fun inset(panel: View) = panel.setPadding(insets.left, insets.top, insets.right, insets.bottom)
 
     /** The drawer is built once and then only slides, so opening it never waits. */
     private fun buildDrawer() {
         if (drawer != null) return
-        var shown = apps.all
-        val grid = appGrid { shown }
+        val visible = apps.all.filter { it.id !in store.hidden }
+        var shown = visible
+        val grid = appGrid({ shown }) { Place.New }
+        val web = TextView(this).apply {
+            textSize = 15f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(0xE6FFFFFF.toInt())
+            setPadding(dp(22), dp(6), dp(22), dp(12))
+            visibility = View.GONE
+            setOnClickListener { searchWeb(drawerField?.text.toString()) }
+        }
         val field = EditText(this).apply {
             hint = "Search apps"
             setTextColor(Color.WHITE)
@@ -748,18 +1411,26 @@ class HomeActivity : Activity(), Blocks.Actions {
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
                 override fun afterTextChanged(s: Editable) {
                     val q = s.toString().trim()
-                    // Names that start with the search come first.
-                    shown = apps.all.filter { it.label.contains(q, true) }.sortedBy { !it.label.startsWith(q, true) }
+                    val often = ranked.withIndex().associate { it.value to it.index }
+                    // Names that start with the search come first, then words that do; the most used win ties.
+                    shown = if (q.isEmpty()) visible else visible.filter { it.label.contains(q, true) }.sortedWith(
+                        compareBy({ if (it.label.startsWith(q, true)) 0 else if (it.label.contains(" $q", true)) 1 else 2 }, { often[it.id] ?: Int.MAX_VALUE }),
+                    )
                     drawerTop?.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
+                    scrubber?.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
+                    web.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
+                    web.text = "Search the web for “$q”"
                     (grid.adapter as BaseAdapter).notifyDataSetChanged()
                 }
             })
             setOnEditorActionListener { _, _, _ ->
-                shown.firstOrNull()?.let { launch(it, null) }
+                shown.firstOrNull()?.let { launch(it, null) } ?: searchWeb(text.toString())
                 true
             }
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val letters = Scrubber(this) { l -> grid.setSelection(visible.indexOfFirst { Scrubber.letter(it.label) == l }.coerceAtLeast(0)) }
+        letters.letters = visible.map { Scrubber.letter(it.label) }.distinct()
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xD9121216.toInt())
@@ -768,7 +1439,12 @@ class HomeActivity : Activity(), Blocks.Actions {
             visibility = View.INVISIBLE
             addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(16), dp(12), dp(16), dp(10)) })
             addView(top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(8), 0, dp(8), 0) })
-            addView(grid, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(web, 1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(LinearLayout(context).apply {
+                addView(grid, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                addView(letters, LinearLayout.LayoutParams(dp(26), MATCH_PARENT))
+                clipChildren = false
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
         inset(panel)
         root.addView(panel, 1, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -776,13 +1452,14 @@ class HomeActivity : Activity(), Blocks.Actions {
         drawerField = field
         drawerGrid = grid
         drawerTop = top
+        scrubber = letters
         suggest()
     }
 
-    /** The apps opened most, in a row above the full list. */
+    /** The apps wanted most, in a row above the full list. */
     private fun suggest() {
         val top = drawerTop ?: return
-        val used = store.mostUsed().mapNotNull { apps[it] }.take(4)
+        val used = wanted().take(4)
         top.removeAllViews()
         if (used.isEmpty()) return
         fun heading(s: String) = top.addView(TextView(this).apply {
@@ -792,13 +1469,21 @@ class HomeActivity : Activity(), Blocks.Actions {
             setPadding(dp(12), dp(4), 0, dp(6))
         })
         val look = Blocks(this, apps, screen.theme.copy(text = "#FFFFFF", iconSize = 1.0, font = "sans"), this)
-        heading("Most used")
+        heading("Suggestions")
         top.addView(LinearLayout(this).apply {
             for (i in 0 until 4) addView(
                 used.getOrNull(i)?.let { look.appView(it, null, labels = true) } ?: View(context), LinearLayout.LayoutParams(0, dp(94), 1f),
             )
         })
         heading("All apps")
+    }
+
+    private fun searchWeb(words: String) {
+        val q = words.trim()
+        if (q.isEmpty()) return
+        if (!startSafely(Intent(Intent.ACTION_WEB_SEARCH).putExtra("query", q))) {
+            startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(q))))
+        }
     }
 
     private fun placeDrawer(at: Float) {
@@ -830,6 +1515,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
     }
 
+    private fun hideKeyboard(v: View) = getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
+
     private fun hideKeyboard() {
         val d = drawer ?: return
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(d.windowToken, 0)
@@ -849,21 +1536,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         drawerField = null
         drawerGrid = null
         drawerTop = null
+        scrubber = null
         drawerOpen.snapTo(0f)
-    }
-
-    private fun appMenu(app: App) {
-        AlertDialog.Builder(this).setTitle(app.label)
-            .setItems(arrayOf("Add to home screen", "App info", "Uninstall")) { _, i ->
-                when (i) {
-                    0 -> {
-                        closeFolder()
-                        setItems { p -> p.place(Item("app", 0, 0, 1, 1, app = app.id))?.let { p.copy(items = p.items + it) } }
-                    }
-                    1 -> apps.details(app)
-                    else -> apps.uninstall(app)
-                }
-            }.show()
     }
 
     // ---- asking Claude
@@ -880,7 +1554,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val status = TextView(this).apply {
             setPadding(dp(4), dp(8), dp(4), 0)
             text = if (key.isEmpty()) "To change the screen from right here, add an API key in Settings. Without one, use the Claude app: " +
-                "it opens with your request, then you copy the reply and choose Paste a layout." else ""
+                "it opens with your request, then you copy the reply and choose Paste a Layout." else ""
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -912,7 +1586,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         send.setOnClickListener {
             if (key.isEmpty()) {
                 dialog.dismiss()
-                showSettings()
+                claudeSettings()
                 return@setOnClickListener
             }
             val ask = field.text.toString().trim()
@@ -959,7 +1633,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Launcher request", text))
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
         if (startSafely(Intent(send).setPackage("com.anthropic.claude"))) {
-            toast("Copy Claude's reply, then long-press the home screen and choose Paste a layout")
+            toast("Copy Claude's reply, then hold an empty spot on the home screen, tap ••• and choose Paste a Layout")
         } else {
             startSafely(Intent.createChooser(send, "Send to Claude"))
         }
@@ -980,7 +1654,91 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     // ---- settings
 
-    private fun showSettings() {
+    private fun settings() {
+        val rows = Rows(this)
+        lateinit var fill: () -> Unit
+        fun change(new: Layout?) {
+            if (new == null) toast("There isn't room for everything with that grid") else apply(new)
+            fill()
+        }
+        fun theme(new: Theme) = change(screen.copy(theme = new))
+        fun choose(title: String, options: List<Pair<String, String>>, now: String, pick: (String) -> Unit) {
+            AlertDialog.Builder(this).setTitle(title)
+                .setSingleChoiceItems(options.map { it.second }.toTypedArray(), options.indexOfFirst { it.first == now }) { d, i -> d.dismiss(); pick(options[i].first) }
+                .show()
+        }
+        fill = {
+            rows.clear()
+            val t = screen.theme
+            val cols = screen.pages[0].cols
+            val high = screen.pages[0].rows
+            rows.section("Look")
+            rows.stepper("Columns", "$cols", if (cols > 3) ({ change(Edit.regrid(screen, cols - 1, high)) }) else null, if (cols < 7) ({ change(Edit.regrid(screen, cols + 1, high)) }) else null)
+            rows.stepper("Rows", "$high", if (high > 4) ({ change(Edit.regrid(screen, cols, high - 1)) }) else null, if (high < 10) ({ change(Edit.regrid(screen, cols, high + 1)) }) else null)
+            val size = (t.iconSize * 100).roundToInt()
+            rows.stepper("Icon size", "$size%", if (size > 60) ({ theme(t.copy(iconSize = (size - 10) / 100.0)) }) else null, if (size < 160) ({ theme(t.copy(iconSize = (size + 10) / 100.0)) }) else null)
+            rows.toggle("Names under icons", t.labels) { theme(t.copy(labels = !t.labels)) }
+            val shapes = listOf("rounded" to "iPhone", "circle" to "Circle", "square" to "Square", "original" to "As made")
+            rows.link("Icon shape", shapes.first { it.first == t.iconShape }.second) { choose("Icon shape", shapes, t.iconShape) { theme(t.copy(iconShape = it)) } }
+            val packs = listOf("" to "None") + IconPack.installed(this)
+            rows.link("Icon pack", packs.firstOrNull { it.first == store.iconPack }?.second ?: "None") {
+                if (packs.size == 1) toast("No icon pack is installed. You can get them from the Play Store.") else choose("Icon pack", packs, store.iconPack) {
+                    store.iconPack = it
+                    apps.usePack(it)
+                    dropDrawer()
+                    render()
+                    fill()
+                }
+            }
+            rows.link("Sort apps by use") { apply(Edit.sort(screen, ranked)) }
+
+            rows.section("Smart")
+            rows.toggle("Learn from all app use", usage.hasAccess(), "Better suggestions. This is never sent anywhere.") {
+                allow("Turn on Prompt Launcher in the list that opens.", Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }
+            rows.toggle("Notification badges", Badges.allowed(this), "Red numbers on icons. Only counts are read.") {
+                allow("Turn on Prompt Launcher in the list that opens.", Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+            if (store.unsuggested.isNotEmpty()) rows.link("Suggest everything again", "${store.unsuggested.size}") { store.unsuggested = emptySet(); blocks.refresh(); fill() }
+            if (store.hidden.isNotEmpty()) rows.link("Hidden apps", "${store.hidden.size}") {
+                val hidden = store.hidden.sortedBy { apps[it]?.label ?: it }
+                AlertDialog.Builder(this).setTitle("Tap to show again")
+                    .setItems(hidden.map { apps[it]?.label ?: it }.toTypedArray()) { _, i -> store.hidden -= hidden[i]; dropDrawer(); blocks.refresh(); fill() }
+                    .show()
+            }
+
+            rows.section("Gestures")
+            val does = listOf("drawer" to "All apps", "search" to "Search", "notifications" to "Notifications", "ask" to "Ask Claude", "none" to "Nothing")
+            for ((key, name) in listOf("swipeUp" to "Swipe up", "swipeDown" to "Swipe down", "doubleTap" to "Double tap")) {
+                val now = screen.gestures[key] ?: "none"
+                rows.link(name, does.firstOrNull { it.first == now }?.second ?: apps[now.removePrefix("app:")]?.label.orEmpty()) {
+                    choose(name, does, now) { change(screen.copy(gestures = screen.gestures + (key to it))) }
+                }
+            }
+
+            rows.section("Prompt Launcher")
+            if (!isDefault()) rows.link("Make this my home screen") { becomeDefault() }
+            rows.link("Claude", if (store.apiKey.isEmpty()) "No key" else "On") { claudeSettings() }
+            rows.link("Start over", note = "Brings back the iPhone-style screen. Undo reverses it.", danger = true) {
+                change(Preset.build(apps.names, apps.favourites()))
+            }
+        }
+        fill()
+        sheet("Settings", rows)
+    }
+
+    /** Android switches these on in its own settings only, and first blocks them for apps from outside the Play Store. */
+    private fun allow(what: String, page: Intent) {
+        val note = if (Build.VERSION.SDK_INT >= 33) "\n\nIf it's greyed out or “restricted”: tap App info here, then the three dots at the top right, then Allow restricted settings, and try again." else ""
+        AlertDialog.Builder(this).setMessage(what + note)
+            .setPositiveButton("Continue") { _, _ -> startSafely(page) }
+            .setNeutralButton("App info") { _, _ ->
+                startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun claudeSettings() {
         val key = EditText(this).apply {
             hint = if (store.apiKey.isEmpty()) "Claude API key (sk-ant-…)" else "Key saved. Type here to replace it"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -1000,20 +1758,12 @@ class HomeActivity : Activity(), Blocks.Actions {
                 setPadding(dp(4), dp(4), dp(4), dp(12))
             })
             addView(models)
-            addView(Button(context).apply { text = "Make this my home screen"; setOnClickListener { becomeDefault() } })
-            addView(Button(context).apply {
-                text = "Start over with the iPhone-style layout"
-                setOnClickListener {
-                    apply(Preset.build(apps.names, apps.favourites()))
-                    toast("Done. Undo brings your old screen back.")
-                }
-            })
             if (store.apiKey.isNotEmpty()) addView(Button(context).apply {
                 text = "Forget the API key"
                 setOnClickListener { store.apiKey = ""; toast("Key removed"); visibility = View.GONE }
             })
         }
-        AlertDialog.Builder(this).setTitle("Settings")
+        AlertDialog.Builder(this).setTitle("Claude")
             .setView(android.widget.ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
                 store.model = Store.MODELS.getOrNull(models.checkedRadioButtonId - 1)?.first ?: store.model
@@ -1077,6 +1827,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     /** Android can turn the request down without showing anything, so then its own settings page opens. */
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        if (widgets.result(request, result)) return
         if (request == HOME_REQUEST && !isDefault()) openHomeSettings()
     }
 

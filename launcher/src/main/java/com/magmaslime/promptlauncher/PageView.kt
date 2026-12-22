@@ -1,77 +1,54 @@
 package com.magmaslime.promptlauncher
 
-import android.animation.Animator
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.view.MotionEvent
+import android.graphics.Rect
+import android.graphics.RectF
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.animation.OvershootInterpolator
-import kotlin.math.hypot
-import kotlin.math.roundToInt
+import android.widget.FrameLayout
 
-/** Draws one page: child i is item i, placed on the grid. In edit mode children are dragged instead of tapped. */
+/** Draws one page: child i is item i, placed on the grid. */
 @SuppressLint("ViewConstructor")
-class PageView(context: Context, val page: Page, private val build: (Item) -> View) : ViewGroup(context) {
-    var editing = false
-        set(v) {
-            field = v
-            invalidate()
-            if (isAttachedToWindow) wiggle(v)
-        }
-
-    /** Returns false if the item can't go there; it then glides back. */
-    var onDrop: (index: Int, x: Int, y: Int) -> Boolean = { _, _, _ -> false }
-    var onPick: (index: Int) -> Unit = {}
-
-    private val gridPaint = Paint().apply { color = 0x55FFFFFF; strokeWidth = resources.displayMetrics.density }
-    private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private var held = -1
-    private var moved = false
-    private var downX = 0f
-    private var downY = 0f
+class PageView(context: Context, val page: Page, private val editing: Boolean, build: (Item) -> FrameLayout) : ViewGroup(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val unit = resources.displayMetrics.density
+    private var glow: RectF? = null
+    private var glowRadius = 0f
 
     init {
         setWillNotDraw(false)
         clipChildren = false
-        page.items.forEach { addView(build(it)) }
-    }
-
-    private val wiggles = mutableListOf<Animator>()
-
-    /** The gentle shake that shows things can be moved. Bigger items turn less. */
-    private fun wiggle(on: Boolean) {
-        wiggles.forEach { it.cancel() }
-        wiggles.clear()
-        for (i in 0 until childCount) getChildAt(i).rotation = 0f
-        if (!on || !ValueAnimator.areAnimatorsEnabled()) return
-        for (i in 0 until childCount) {
-            val angle = 1.6f / maxOf(page.items[i].w, page.items[i].h)
-            wiggles += ObjectAnimator.ofFloat(getChildAt(i), View.ROTATION, -angle, angle).apply {
-                duration = 130L + i % 4 * 12
-                repeatCount = ValueAnimator.INFINITE
-                repeatMode = ValueAnimator.REVERSE
-                start()
+        page.items.forEachIndexed { i, item ->
+            val v = build(item)
+            addView(v)
+            if (editing) {
+                v.addBadge()
+                v.wiggle(1.7f / maxOf(item.w, item.h), i)
             }
         }
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        wiggle(editing)
-    }
-
-    override fun onDetachedFromWindow() {
-        wiggle(false)
-        super.onDetachedFromWindow()
-    }
+    fun frame(i: Int) = getChildAt(i) as FrameLayout
 
     private fun edge(i: Int, count: Int, total: Int) = total * i / count
+
+    fun cell(x: Int, y: Int, w: Int, h: Int) = RectF(
+        edge(x, page.cols, width).toFloat(), edge(y, page.rows, height).toFloat(),
+        edge(x + w, page.cols, width).toFloat(), edge(y + h, page.rows, height).toFloat(),
+    )
+
+    /** Shows where the thing being dragged would land; null clears it. */
+    fun light(area: RectF?, radius: Float = 24 * unit) {
+        if (area == glow) return
+        glow = area
+        glowRadius = radius
+        invalidate()
+    }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val w = MeasureSpec.getSize(widthSpec)
@@ -89,54 +66,70 @@ class PageView(context: Context, val page: Page, private val build: (Item) -> Vi
         page.items.forEachIndexed { i, it ->
             val left = edge(it.x, page.cols, width)
             val top = edge(it.y, page.rows, height)
-            val c = getChildAt(i)
+            val c = frame(i)
             c.layout(left, top, left + c.measuredWidth, top + c.measuredHeight)
+            c.placeBadge()
         }
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!editing) return
-        for (i in 0..page.cols) edge(i, page.cols, width).toFloat().let { canvas.drawLine(it, 0f, it, height.toFloat(), gridPaint) }
-        for (i in 0..page.rows) edge(i, page.rows, height).toFloat().let { canvas.drawLine(0f, it, width.toFloat(), it, gridPaint) }
+        val g = glow ?: return
+        paint.color = 0x4DFFFFFF
+        canvas.drawRoundRect(g, glowRadius, glowRadius, paint)
     }
+}
 
-    override fun onInterceptTouchEvent(ev: MotionEvent) = editing
+/** The part of an item people think of as the thing itself: the icon without its name. Set by [Blocks]. */
+val FrameLayout.anchor: View get() = tag as? View ?: this
 
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(ev: MotionEvent): Boolean {
-        if (!editing) return false
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                held = (childCount - 1 downTo 0).firstOrNull {
-                    val c = getChildAt(it)
-                    ev.x >= c.left && ev.x < c.right && ev.y >= c.top && ev.y < c.bottom
-                } ?: -1
-                downX = ev.x
-                downY = ev.y
-                moved = false
-                if (held >= 0) getChildAt(held).animate().scaleX(1.08f).scaleY(1.08f).alpha(0.9f).setDuration(120).start()
-            }
-            MotionEvent.ACTION_MOVE -> if (held >= 0) {
-                if (hypot(ev.x - downX, ev.y - downY) > slop) moved = true
-                if (moved) getChildAt(held).apply {
-                    translationX = ev.x - downX
-                    translationY = ev.y - downY
-                    translationZ = 20f
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (held >= 0) {
-                val i = held
-                held = -1
-                val c = getChildAt(i)
-                val x = ((c.left + c.translationX) * page.cols / width).roundToInt()
-                val y = ((c.top + c.translationY) * page.rows / height).roundToInt()
-                val placed = ev.actionMasked == MotionEvent.ACTION_UP && moved && onDrop(i, x, y)
-                // When placed, the page is rebuilt and the new view carries on from here.
-                if (!placed) c.animate().translationX(0f).translationY(0f).translationZ(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                    .setDuration(320).setInterpolator(OvershootInterpolator(1.2f)).start()
-                if (ev.actionMasked == MotionEvent.ACTION_UP && !moved) onPick(i)
-            }
-        }
-        return true
+/** The round minus in the corner while editing. */
+@SuppressLint("ViewConstructor")
+private class Badge(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(canvas: Canvas) {
+        val s = width.toFloat()
+        paint.color = 0xFFD5D5DA.toInt()
+        canvas.drawCircle(s / 2, s / 2, s / 2, paint)
+        paint.color = 0xFF1C1C1E.toInt()
+        canvas.drawRoundRect(s * 0.27f, s * 0.45f, s * 0.73f, s * 0.55f, s * 0.05f, s * 0.05f, paint)
     }
+}
+
+fun FrameLayout.addBadge() {
+    clipChildren = false
+    clipToPadding = false
+    val size = (23 * resources.displayMetrics.density).toInt()
+    addView(Badge(context), FrameLayout.LayoutParams(size, size))
+}
+
+/** Moves the badge onto the corner of the icon. Call after layout. */
+fun FrameLayout.placeBadge() {
+    val badge = (0 until childCount).map { getChildAt(it) }.firstOrNull { it is Badge } ?: return
+    val r = Rect(0, 0, anchor.width, anchor.height)
+    if (anchor !== this) offsetDescendantRectToMyCoords(anchor, r)
+    badge.translationX = r.left - badge.left - badge.width * 0.35f
+    badge.translationY = r.top - badge.top - badge.height * 0.35f
+}
+
+fun FrameLayout.badgeCentre(): Pair<Float, Float>? {
+    val b = (0 until childCount).map { getChildAt(it) }.firstOrNull { it is Badge } ?: return null
+    val p = IntArray(2)
+    b.getLocationInWindow(p)
+    return p[0] + b.width / 2f to p[1] + b.height / 2f
+}
+
+/** The gentle shake that shows things can be moved. Runs only while the view is on screen. */
+fun View.wiggle(angle: Float, seed: Int) {
+    if (!ValueAnimator.areAnimatorsEnabled()) return
+    val shake = ObjectAnimator.ofFloat(this, View.ROTATION, -angle, angle).apply {
+        duration = 125L + seed % 4 * 13
+        repeatCount = ValueAnimator.INFINITE
+        repeatMode = ValueAnimator.REVERSE
+    }
+    addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = shake.start()
+        override fun onViewDetachedFromWindow(v: View) = shake.cancel()
+    })
+    if (isAttachedToWindow) shake.start()
 }

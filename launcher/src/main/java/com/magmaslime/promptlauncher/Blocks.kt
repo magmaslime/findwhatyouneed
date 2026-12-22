@@ -36,6 +36,9 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         fun openFolder(item: Item, from: View)
         fun ask()
         fun drawer(search: Boolean)
+        fun suggested(count: Int): List<App>
+        fun widget(id: Int): View
+        fun shortcut(item: Item)
     }
 
     private val density = context.resources.displayMetrics.density
@@ -49,11 +52,19 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         else -> Typeface.create("sans-serif", Typeface.NORMAL)
     }
 
+    private val rows = mutableListOf<() -> Unit>()
+
+    /** Fills suggestion rows again. */
+    fun refresh() = rows.forEach { it() }
+
     /** Always returns a view, so page children line up with page items. */
-    fun build(item: Item): View {
+    fun build(item: Item): FrameLayout {
         val content: View = when (item.type) {
             "app" -> apps[item.app.orEmpty()]?.let { appView(it, item) } ?: View(context)
             "folder" -> folder(item)
+            "suggestions" -> suggestions(item)
+            "widget" -> actions.widget(item.widget ?: 0)
+            "shortcut" -> apps[item.app.orEmpty()]?.let { shortcut(it, item) } ?: View(context)
             "list" -> list(item)
             "clock" -> clock(item, "h:mm", "HH:mm", 96)
             "calendar" -> tile(CalendarTile(context, Color.parseColor(theme.accent)), "Calendar", item, CALENDARS)
@@ -69,6 +80,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         return FrameLayout(context).apply {
             val gap = dp(if (item.type == "app") 0 else 4)
             setPadding(gap, gap, gap, gap)
+            clipChildren = false
             // Pills paint their own background.
             if (item.type !in PILLS) item.bg?.let { colour ->
                 content.background = GradientDrawable().apply {
@@ -78,6 +90,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 content.clipToOutline = true
             }
             addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            tag = content.tag ?: content
         }
     }
 
@@ -157,6 +170,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             }
         }.apply {
             setPadding(dp(4), 0, dp(4), 0)
+            tag = bar
             addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, dp(52), Gravity.CENTER_VERTICAL))
         }
     }
@@ -183,7 +197,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     }
 
     /** Icon above name. Also used by the dock, folders and the drawer. */
-    fun appView(app: App, item: Item?, labels: Boolean = theme.labels): View {
+    fun appView(app: App, item: Item?, labels: Boolean = theme.labels, own: ImageView? = null, action: ((View) -> Unit)? = null): View {
         val show = item?.show ?: if (labels) "both" else "icon"
         val words = item?.text ?: app.label
         return LinearLayout(context).apply {
@@ -195,14 +209,52 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 // Fill a big cell, but never overflow a small one.
                 val normal = dp((58 * theme.iconSize).toInt())
                 val scaled = if (item != null && (item.w > 1 || item.h > 1)) normal * minOf(item.w, item.h) else normal
-                addView(capped(icon(app), scaled, if (show == "both") dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                val picture = own ?: icon(app).also { Badges.attach(it, listOf(app.component.packageName)) }
+                clipChildren = false
+                tag = picture
+                addView(capped(picture, scaled, if (show == "both") dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
             if (show != "icon") addView(
                 name(words, item, if (show == "text") 16 else 11).also { it.gravity = if (show == "text") gravity(item!!) else Gravity.CENTER },
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { if (show == "both") it.topMargin = dp(4) },
             )
-            tap { actions.open(app, it) }
+            tap { action?.invoke(it) ?: actions.open(app, tag as? View ?: it) }
         }
+    }
+
+    private fun shortcut(app: App, item: Item): View {
+        val picture = apps.shortcutIcon(item.app!!, item.shortcut!!, theme.iconShape)
+        val image = if (picture == null) icon(app) else ImageView(context).apply { setImageBitmap(picture); if (theme.grayscale) colorFilter = GREY }
+        return appView(app, item, own = image) { actions.shortcut(item) }
+    }
+
+    /** A strip of the apps likely to be wanted now, one per column. */
+    class AppRow(context: Context) : LinearLayout(context) {
+        var shown: List<Pair<App, FrameLayout>> = emptyList()
+    }
+
+    private fun suggestions(item: Item) = AppRow(context).apply {
+        contentDescription = "Suggestions"
+        clipChildren = false
+        background = GradientDrawable().apply { setColor(0x26FFFFFF); cornerRadius = dp(26).toFloat() }
+        val fill = {
+            val now = actions.suggested(item.w)
+            if (now.map { it.id } != shown.map { it.first.id }) {
+                removeAllViews()
+                shown = now.map { it to docked(it, theme.labels) }
+                shown.forEach { addView(it.second, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)) }
+            }
+        }
+        fill()
+        rows += fill
+    }
+
+    /** An app in the dock or a grid, framed like the items on a page. */
+    fun docked(app: App, labels: Boolean = false) = FrameLayout(context).apply {
+        val content = appView(app, null, labels)
+        clipChildren = false
+        addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        tag = content.tag
     }
 
     /** Holds an icon that shrinks with its cell, leaving [reserve] for the name, but stops growing at [cap]. */
@@ -213,7 +265,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             image.layoutParams.width = side // square and centred, so zooms start exactly from the icon
             super.onMeasure(w, MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY))
         }
-    }.apply { addView(image, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER_HORIZONTAL)) }
+    }.apply { clipChildren = false; addView(image, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER_HORIZONTAL)) }
 
     /** A widget-like square with its name below. Tapping opens the first of [opens] that is installed. */
     private fun tile(view: View, words: String, item: Item, opens: List<String>) = LinearLayout(context).apply {
@@ -221,6 +273,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         gravity = Gravity.CENTER
         setPadding(dp(8), dp(4), dp(8), dp(4))
         contentDescription = words
+        tag = view
         addView(capped(view, Int.MAX_VALUE, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         if (theme.labels) addView(
             name(words, item, 11).also { it.gravity = Gravity.CENTER },
@@ -277,6 +330,9 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 name(item.text ?: "Folder", item, 11).also { it.gravity = Gravity.CENTER },
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) },
             )
+            clipChildren = false
+            Badges.attach(grid, inside.map { it.component.packageName }.distinct())
+            tag = grid
             tap { actions.openFolder(item, grid) }
         }
     }

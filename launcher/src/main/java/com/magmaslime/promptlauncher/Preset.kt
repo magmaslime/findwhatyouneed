@@ -8,7 +8,13 @@ object Preset {
     private val HOME = listOf(
         "com.anthropic.aibo", "com.google.android.apps.bard", "com.ichi2.anki", "com.samsung.android.calendar",
         "app.revanced.android.youtube", "io.github.aedev.flow", "com.substack.app", "com.medium.reader",
-        "com.sec.android.app.myfiles", "app.revanced.manager.flutter",
+        "com.sec.android.app.myfiles", "app.revanced.android.apps.youtube.music",
+    )
+
+    /** Suggested until there is enough use to go by. */
+    val SUGGEST = listOf(
+        "com.instagram.android", "com.facebook.orca", "com.facebook.katana", "com.supercell.clashroyale", "com.google.android.apps.maps",
+        "com.sec.android.gallery3d", "com.sec.android.app.clockpackage", "com.sec.android.app.camera",
     )
 
     // Japanese services whose id and name don't give it away, and the reverse.
@@ -36,10 +42,26 @@ object Preset {
         val cells = home.map { Item("app", 0, 0, 1, 1, app = it) } +
             if (japanese.isEmpty()) emptyList() else listOf(Item("folder", 0, 0, 1, 1, text = "Japan", apps = japanese))
         cells.forEachIndexed { i, c -> items += c.copy(x = i % 4, y = 2 + i / 4) }
+        if (cells.size <= 12) items += Item("suggestions", 0, 5, 4, 1)
         return Layout(
             Theme(background = "#00000000", accent = "#FF3B30", iconShape = "rounded"),
             listOf(Page(4, 6, items)), dock,
             mapOf("swipeUp" to "drawer", "swipeDown" to "search", "doubleTap" to "ask"),
         )
+    }
+
+    /** Gives a screen from before suggestions existed a row of them, if the first page has room. */
+    fun upgrade(l: Layout, apps: Set<String>): Layout {
+        val old = "app.revanced.manager.flutter"
+        val music = "app.revanced.android.apps.youtube.music"
+        // The first version picked the wrong one of two apps with the same icon.
+        val swap = music in apps && l.pages.none { p -> p.items.any { it.app == music || music in it.apps } } && music !in l.dock
+        val pages = l.pages.map { p -> p.copy(items = p.items.map { if (swap && it.type == "app" && it.app == old) it.copy(app = music) else it }) }
+        val first = pages[0]
+        if (pages.any { p -> p.items.any { it.type == "suggestions" } }) return l.copy(pages = pages)
+        val w = minOf(4, first.cols)
+        // As low as possible, within reach of a thumb.
+        val spot = (first.rows - 1 downTo 0).map { Item("suggestions", 0, it, w, 1) }.firstOrNull { first.fits(it) }
+        return l.copy(pages = if (spot == null) pages else listOf(first.copy(items = first.items + spot)) + pages.drop(1))
     }
 }
