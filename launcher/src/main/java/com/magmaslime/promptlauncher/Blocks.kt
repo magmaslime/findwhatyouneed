@@ -111,7 +111,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     }
 
     private fun icon(app: App) = ImageView(context).apply {
-        setImageDrawable(apps.icon(app, theme.iconShape))
+        setImageBitmap(apps.icon(app, theme.iconShape))
         if (theme.grayscale) colorFilter = GREY
     }
 

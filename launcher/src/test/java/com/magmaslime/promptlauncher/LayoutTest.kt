@@ -1,6 +1,7 @@
 package com.magmaslime.promptlauncher
 
-import com.sun.net.httpserver.HttpServer
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -8,7 +9,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import java.net.InetSocketAddress
 
 class LayoutTest {
     private val known = setOf("a", "b", "c", "d")
@@ -59,21 +59,18 @@ class LayoutTest {
     private val sent = mutableListOf<JSONObject>()
 
     private fun withServer(vararg replies: Pair<Int, JSONObject>, test: (ClaudeClient) -> Unit) {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val queue = replies.toMutableList()
-        server.createContext("/") { x ->
-            sent += JSONObject(x.requestBody.bufferedReader().readText())
-            assertEquals("key", x.requestHeaders.getFirst("x-api-key"))
-            val (code, body) = queue.removeAt(0)
-            val bytes = body.toString().toByteArray()
-            x.sendResponseHeaders(code, bytes.size.toLong())
-            x.responseBody.use { it.write(bytes) }
-        }
+        val server = MockWebServer()
+        replies.forEach { (code, body) -> server.enqueue(MockResponse().setResponseCode(code).setBody(body.toString())) }
         server.start()
         try {
-            test(ClaudeClient("key", "claude-opus-5-6", "http://127.0.0.1:${server.address.port}/"))
+            test(ClaudeClient("key", "claude-opus-5-6", server.url("/").toString()))
         } finally {
-            server.stop(0)
+            server.shutdown()
+        }
+        repeat(server.requestCount) {
+            val r = server.takeRequest()
+            assertEquals("key", r.getHeader("x-api-key"))
+            sent += JSONObject(r.body.readUtf8())
         }
     }
 
@@ -88,15 +85,19 @@ class LayoutTest {
     private val good = """{"type":"app","app":"a","x":1,"y":1,"w":1,"h":1}"""
     private val bad = """{"type":"app","app":"zzz","x":1,"y":1,"w":1,"h":1}"""
 
-    @Test fun appliesAnswer() = withServer(call(good)) {
-        val a = it.ask("hi", known)
-        assertEquals("Moved.", a.message)
-        assertEquals("a", a.layout!!.pages[0].items[0].app)
+    @Test fun appliesAnswer() {
+        withServer(call(good)) {
+            val a = it.ask("hi", known)
+            assertEquals("Moved.", a.message)
+            assertEquals("a", a.layout!!.pages[0].items[0].app)
+        }
         assertEquals("default", sent[0].getString("fallbacks"))
     }
 
-    @Test fun sendsProblemsBackToClaude() = withServer(call(bad), call(good)) {
-        assertEquals("a", it.ask("hi", known).layout!!.pages[0].items[0].app)
+    @Test fun sendsProblemsBackToClaude() {
+        withServer(call(bad), call(good)) {
+            assertEquals("a", it.ask("hi", known).layout!!.pages[0].items[0].app)
+        }
         val m = sent[1].getJSONArray("messages")
         assertEquals(3, m.length())
         assertEquals("s", m.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("signature"))

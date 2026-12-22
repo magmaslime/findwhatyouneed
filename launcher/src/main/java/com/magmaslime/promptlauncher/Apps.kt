@@ -10,7 +10,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.drawable.AdaptiveIconDrawable
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Process
@@ -27,7 +26,7 @@ class App(val id: String, val label: String, val info: LauncherActivityInfo) {
 
 class Apps(private val context: Context) {
     private val service = context.getSystemService(LauncherApps::class.java)
-    private val icons = HashMap<String, Drawable>()
+    private val icons = HashMap<String, Bitmap>()
 
     /** Sorted by name. */
     var all: List<App> = emptyList()
@@ -82,20 +81,25 @@ class Apps(private val context: Context) {
     ).mapNotNull { context.packageManager.resolveActivity(it, 0)?.activityInfo?.packageName }
         .filter { it in byId }.distinct()
 
-    fun icon(app: App, shape: String): Drawable = icons.getOrPut(app.id + "|" + shape) {
+    fun icon(app: App, shape: String): Bitmap = icons.getOrPut(app.id + "|" + shape) {
         val raw = try {
             app.info.getBadgedIcon(0)
         } catch (_: Exception) {
             context.packageManager.defaultActivityIcon
         }
-        if (shape == "original") raw else shaped(raw, shape)
+        draw(raw, shape)
     }
 
-    private fun shaped(icon: Drawable, shape: String): Drawable {
+    private fun draw(icon: Drawable, shape: String): Bitmap {
         val px = 192
         val f = px.toFloat()
         val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
+        if (shape == "original") {
+            icon.setBounds(0, 0, px, px)
+            icon.draw(canvas)
+            return bitmap
+        }
         val corner = when (shape) {
             "circle" -> f / 2
             "rounded" -> f * 0.24f
@@ -115,6 +119,6 @@ class Apps(private val context: Context) {
             icon.setBounds(inset, inset, px - inset, px - inset)
             icon.draw(canvas)
         }
-        return BitmapDrawable(context.resources, bitmap)
+        return bitmap
     }
 }
