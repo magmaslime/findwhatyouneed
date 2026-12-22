@@ -29,9 +29,29 @@ A joke compass app. Like a certain pirate's compass, it doesn't point north: it 
 
 Synthesized sound effects (`tools/make_sounds.py`, no recorded audio) and a pirate voice from the phone's own text-to-speech. Tap the big distance to hear where to go. The sound label cycles **SFX + VOICE → SFX ONLY → MUTED**. Sounds use the media volume.
 
+# Prompt Launcher
+
+The `launcher/` folder holds a second app: an Android home screen that Claude rearranges when you ask. "Put the clock at the bottom", "make a page for games", "all black, text only".
+
+**Download:** [PromptLauncher.apk](https://github.com/magmaslime/findwhatyouneed/releases/latest/download/PromptLauncher.apk) (Android 8 or newer)
+
+- **Ask from the phone:** swipe down or tap the ask box. Needs a Claude API key (long-press the home screen → *Settings*), billed per use.
+- **Ask without a key:** type the request, tap *Claude app*, copy the reply, then long-press the home screen → *Paste a layout*.
+- **By hand:** long-press → *Move things by hand*. Drag to move, tap to resize or remove.
+- **Undo:** long-press → *Undo last change*, up to 30 steps.
+- **All apps:** swipe up. Hold an app there to add it to the home screen or uninstall it.
+
+Claude can place apps, folders, app lists, a clock, date, battery, text, search and ask boxes on a grid over several pages, and set the dock, gestures, colours, font and icon style. It can't show other apps' widgets or notifications.
+
+Each request sends Anthropic your words, the current layout and the names of your installed apps. The API key is stored encrypted on the phone.
+
+The layout format is described in `Prompt.kt`; `Layout.kt` checks every layout before it is used.
+
+---
+
 ## Building
 
-Every push to `main` builds the APK on GitHub Actions and publishes it to the `apk` release.
+Every push to `main` builds the APKs on GitHub Actions and publishes both apps to the `apk` release.
 Locally: open the folder in Android Studio, or run `./gradlew assembleRelease`.
 
 Map data © OpenStreetMap contributors. Pirates 20+ only.

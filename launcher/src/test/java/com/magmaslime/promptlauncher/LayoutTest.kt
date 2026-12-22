@@ -1,0 +1,136 @@
+package com.magmaslime.promptlauncher
+
+import com.sun.net.httpserver.HttpServer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.net.InetSocketAddress
+
+class LayoutTest {
+    private val known = setOf("a", "b", "c", "d")
+
+    private fun layout(items: String) =
+        JSONObject("""{"theme":{},"pages":[{"cols":4,"rows":4,"items":[$items]}],"dock":["a"],"gestures":{"swipeUp":"drawer"}}""")
+
+    @Test fun roundTrip() {
+        val start = Layout.starter(listOf("a", "b"), listOf("a", "b", "c", "d"))
+        val back = Layout.parse(start.toJson(), known)
+        assertEquals(emptyList<String>(), back.problems)
+        assertEquals(start, back.layout)
+    }
+
+    @Test fun repairsAndReportsBadItems() {
+        val p = Layout.parse(
+            layout(
+                """{"type":"app","app":"a","x":0,"y":0,"w":1,"h":1},
+                   {"type":"app","app":"b","x":0,"y":0,"w":1,"h":1},
+                   {"type":"app","app":"nope","x":2,"y":0,"w":1,"h":1},
+                   {"type":"clock","x":3,"y":3,"w":4,"h":1,"color":"red"},
+                   {"type":"weather","x":0,"y":0,"w":1,"h":1}""",
+            ),
+            known,
+        )
+        val page = p.layout.pages[0]
+        assertEquals(listOf("a", "b", null), page.items.map { it.app })
+        page.items.forEachIndexed { i, it -> assertTrue(page.fits(it, ignore = i)) }
+        assertEquals(5, p.problems.size) // overlap, unknown app, colour, outside, type
+    }
+
+    @Test fun garbageStillDraws() {
+        assertEquals(1, Layout.parse(JSONObject(), known).layout.pages.size)
+        val p = Layout.parse(JSONObject("""{"pages":["x",{"cols":999,"rows":-4,"items":[1,{}]}],"dock":7,"theme":null}"""), known)
+        assertEquals(12, p.layout.pages[0].cols)
+        assertEquals(3, p.layout.pages[0].rows)
+    }
+
+    @Test fun findsLayoutInChatReply() {
+        val reply = "Sure {here} you go:\n```json\n" + layout("""{"type":"text","text":"a } brace \" {","x":0,"y":0,"w":2,"h":1}""") + "\n```\nMoved it."
+        assertTrue(Layout.extractJson(reply)!!.has("pages"))
+        assertNull(Layout.extractJson("no layout {} here"))
+        assertNull(Layout.extractJson("{ never closed"))
+    }
+
+    // ---- the API client against a local stand-in server
+
+    private val sent = mutableListOf<JSONObject>()
+
+    private fun withServer(vararg replies: Pair<Int, JSONObject>, test: (ClaudeClient) -> Unit) {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val queue = replies.toMutableList()
+        server.createContext("/") { x ->
+            sent += JSONObject(x.requestBody.bufferedReader().readText())
+            assertEquals("key", x.requestHeaders.getFirst("x-api-key"))
+            val (code, body) = queue.removeAt(0)
+            val bytes = body.toString().toByteArray()
+            x.sendResponseHeaders(code, bytes.size.toLong())
+            x.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            test(ClaudeClient("key", "claude-opus-5-6", "http://127.0.0.1:${server.address.port}/"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    private fun call(items: String) = 200 to JSONObject().put("stop_reason", "tool_use").put(
+        "content",
+        JSONArray().put(JSONObject().put("type", "thinking").put("thinking", "").put("signature", "s")).put(
+            JSONObject().put("type", "tool_use").put("id", "t1").put("name", "set_layout")
+                .put("input", JSONObject().put("summary", "Moved.").put("layout", layout(items))),
+        ),
+    )
+
+    private val good = """{"type":"app","app":"a","x":1,"y":1,"w":1,"h":1}"""
+    private val bad = """{"type":"app","app":"zzz","x":1,"y":1,"w":1,"h":1}"""
+
+    @Test fun appliesAnswer() = withServer(call(good)) {
+        val a = it.ask("hi", known)
+        assertEquals("Moved.", a.message)
+        assertEquals("a", a.layout!!.pages[0].items[0].app)
+        assertEquals("default", sent[0].getString("fallbacks"))
+    }
+
+    @Test fun sendsProblemsBackToClaude() = withServer(call(bad), call(good)) {
+        assertEquals("a", it.ask("hi", known).layout!!.pages[0].items[0].app)
+        val m = sent[1].getJSONArray("messages")
+        assertEquals(3, m.length())
+        assertEquals("s", m.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("signature"))
+        val result = m.getJSONObject(2).getJSONArray("content").getJSONObject(0)
+        assertEquals("t1", result.getString("tool_use_id"))
+        assertTrue(result.getString("content").contains("zzz"))
+    }
+
+    @Test fun givesUpWithARepairedLayout() = withServer(call("$good,$bad"), call("$good,$bad"), call("$good,$bad")) {
+        val a = it.ask("hi", known)
+        assertEquals(1, a.layout!!.pages[0].items.size)
+        assertTrue(a.message.contains("didn't fit"))
+    }
+
+    @Test fun plainAnswerChangesNothing() = withServer(
+        200 to JSONObject("""{"stop_reason":"end_turn","content":[{"type":"text","text":"No weather, sorry."}]}"""),
+    ) {
+        val a = it.ask("hi", known)
+        assertNull(a.layout)
+        assertEquals("No weather, sorry.", a.message)
+    }
+
+    @Test fun errorsAreReadable() {
+        for ((reply, words) in listOf(
+            (401 to JSONObject("""{"error":{"message":"invalid"}}""")) to "API key",
+            (400 to JSONObject("""{"error":{"message":"credit balance is too low"}}""")) to "credit balance",
+            (200 to JSONObject("""{"stop_reason":"refusal","content":[]}""")) to "declined",
+        )) withServer(reply) {
+            try {
+                it.ask("hi", known)
+                fail("no error")
+            } catch (e: ClaudeError) {
+                assertTrue(e.message, e.message!!.contains(words))
+            }
+        }
+    }
+}
