@@ -39,6 +39,38 @@ class Store(context: Context) {
         return Layout.parse(last, null).layout
     }
 
+    /** The [Focus] screen in use; empty for the everyday one. "layout" and "history" always belong to it. */
+    val mode: String get() = prefs.getString("mode", "").orEmpty()
+
+    fun layoutOf(id: String): Layout? = if (id == mode) layout() else read("layout@$id")?.let { Layout.parse(it, null).layout }
+
+    /** Puts the screen in use aside, with its undo history, and takes out [id]'s, or [first] if it has never been used. */
+    fun switchTo(id: String, first: () -> Layout): Layout {
+        val was = mode
+        if (id == was) return layout() ?: first()
+        val next = layoutOf(id) ?: first()
+        prefs.edit()
+            .putString("layout@$was", prefs.getString("layout", null)).putString("history@$was", prefs.getString("history", null))
+            .putString("layout", next.toJson().toString()).putString("history", prefs.getString("history@$id", null))
+            .remove("layout@$id").remove("history@$id").putString("mode", id).apply()
+        return next
+    }
+
+    /** Replaces a screen that is not in use; null forgets it. */
+    fun setAside(id: String, layout: Layout?) {
+        check(id != mode)
+        prefs.edit().putString("layout@$id", layout?.toJson()?.toString()).remove("history@$id").apply()
+    }
+
+    var plans: Map<String, Focus.Plan>
+        get() = Focus.plans(read("plans"))
+        set(v) = prefs.edit().putString("plans", JSONObject().also { o -> v.forEach { (id, p) -> o.put(id, p.toJson()) } }.toString()).apply()
+
+    /** The mode the clock last asked for. A screen chosen by hand stays until the clock asks for another. */
+    var due: String
+        get() = prefs.getString("due", "").orEmpty()
+        set(v) = prefs.edit().putString("due", v).apply()
+
     private fun history(): JSONArray = try {
         JSONArray(prefs.getString("history", "[]"))
     } catch (_: Exception) {
@@ -102,7 +134,7 @@ class Store(context: Context) {
 
     /** Widgets on the screen or that undo could bring back. */
     fun widgets(): Set<Int> = Regex("\"widget\":(\\d+)")
-        .findAll(prefs.getString("layout", "") + prefs.getString("history", "")).map { it.groupValues[1].toInt() }.toSet()
+        .findAll(prefs.all.filterKeys { it.startsWith("layout") || it.startsWith("history") }.values.joinToString()).map { it.groupValues[1].toInt() }.toSet()
 
     fun mostUsed(): List<String> {
         val o = read("opens") ?: return emptyList()

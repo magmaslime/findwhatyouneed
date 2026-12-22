@@ -14,6 +14,9 @@ import android.graphics.ImageDecoder
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCharacteristics
@@ -35,7 +38,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+private val medium get() = Face.medium
 private val work = Executors.newSingleThreadExecutor { Thread(it).apply { priority = Thread.MIN_PRIORITY } }
 
 /** The day in a few lines: a greeting, what's next in the calendar, and the weather. */
@@ -56,7 +59,7 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
         val lines = Agenda.coming(Agenda.events, now).take(2).map { (d, e) -> "${e.title}, ${Agenda.time(context, d, e, now)}" }
         val w = width.toFloat()
         val h = height.toFloat()
-        card(canvas, p.card)
+        card(canvas, p.card, p.low)
         val pad = 16 * unit
         fun line(words: String, part: Float, size: Float, colour: Int, face: Typeface = medium) {
             paint.color = colour
@@ -73,7 +76,7 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
         }
         line(hello, 0.27f, 25f, p.text)
         line(if (allowed) lines.getOrNull(0) ?: if (Agenda.loaded) "Nothing planned for the next week" else "" else "Tap to show your calendar", 0.5f, 16f, p.text)
-        line(lines.getOrNull(1) ?: if (allowed) "" else "Your next events appear here", 0.65f, 14f, p.faint, Typeface.DEFAULT)
+        line(lines.getOrNull(1) ?: if (allowed) "" else "Your next events appear here", 0.65f, 14f, p.faint, Face.regular)
         val n = Weather.now
         line(if (n == null) "" else "${n.degrees}° ${n.words} in ${n.city}, high of ${n.high}°", 0.86f, 14f, p.faint)
         contentDescription = "Brief"
@@ -82,8 +85,9 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
 
 /** Today's time on the phone and where it went. */
 @SuppressLint("ViewConstructor")
-class ScreenTimeTile(context: Context, private val usage: Usage, private val name: (String) -> String?) : Tile(context, 60_000) {
-    private var today: List<Pair<String, Long>>? = null
+class ScreenTimeTile(context: Context, private val usage: Usage, private val name: (String) -> String?, private val icon: (String) -> Bitmap?) : Tile(context, 60_000) {
+    private class Spent(val name: String, val ms: Long, val icon: Bitmap?)
+    private var today: List<Spent>? = null
     private var asked = 0L
 
     override fun onDraw(canvas: Canvas) {
@@ -92,12 +96,13 @@ class ScreenTimeTile(context: Context, private val usage: Usage, private val nam
         if (open && now - asked > 55_000) {
             asked = now
             work.execute {
-                val t = usage.today(now).entries.mapNotNull { (id, ms) -> name(id)?.let { it to ms } }.sortedByDescending { it.second }
+                val t = usage.today(now).entries.mapNotNull { (id, ms) -> name(id)?.let { Triple(id, it, ms) } }.sortedByDescending { it.third }
+                    .mapIndexed { i, (id, n, ms) -> Spent(n, ms, if (i < 3) icon(id) else null) }
                 post { today = t; invalidate() }
             }
         }
         val p = Palette.of(context)
-        card(canvas, p.card)
+        card(canvas, p.card, p.low)
         val s = width.toFloat()
         fun text(words: String, size: Float, x: Float, y: Float, colour: Int, face: Typeface = medium) {
             paint.color = colour
@@ -112,15 +117,36 @@ class ScreenTimeTile(context: Context, private val usage: Usage, private val nam
             return
         }
         fun time(ms: Long) = (ms / 60_000).let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" }
-        text(time(list.orEmpty().sumOf { it.second }), 0.17f, 0.11f, 0.38f, p.text)
-        val top = list.orEmpty().take(3)
-        val most = top.firstOrNull()?.second ?: 1
+        val total = list.orEmpty().sumOf { it.ms }
+        if (list == null) return
+        text(time(total), 0.17f, 0.11f, 0.36f, p.text, Face.bold)
+        val top = list.orEmpty().filter { it.ms >= 60_000 }.take(3)
+        if (top.isEmpty()) {
+            text("Nothing yet today", 0.075f, 0.11f, 0.87f, p.faint)
+            return
+        }
+        val most = top.firstOrNull()?.ms ?: 1
         val colours = listOf(0xFF0A84FF.toInt(), 0xFF30D158.toInt(), 0xFFFF9F0A.toInt())
-        top.forEachIndexed { i, (app, ms) ->
-            val y = 0.52f + i * 0.155f
-            text(app, 0.068f, 0.11f, y, p.text)
+        top.forEachIndexed { i, app ->
+            val y = 0.47f + i * 0.155f
+            app.icon?.let {
+                paint.color = Color.WHITE
+                paint.isFilterBitmap = true
+                canvas.drawBitmap(it, null, RectF(s * 0.11f, s * y, s * 0.225f, s * (y + 0.115f)), paint)
+            }
+            paint.typeface = Face.regular
+            paint.textSize = s * 0.064f
+            val long = time(app.ms)
+            val wide = paint.measureText(long)
+            paint.color = p.faint
+            canvas.drawText(long, s * 0.89f - wide, s * (y + 0.056f), paint)
+            paint.color = p.text
+            paint.typeface = medium
+            canvas.fit(app.name, s * 0.265f, s * (y + 0.056f), s * 0.6f - wide, paint)
+            paint.color = p.fill
+            canvas.drawRoundRect(s * 0.265f, s * (y + 0.083f), s * 0.89f, s * (y + 0.107f), s, s, paint)
             paint.color = colours[i]
-            canvas.drawRoundRect(s * 0.11f, s * (y + 0.028f), s * (0.11f + 0.78f * (ms.toFloat() / most).coerceIn(0.04f, 1f)), s * (y + 0.056f), s, s, paint)
+            canvas.drawRoundRect(s * 0.265f, s * (y + 0.083f), s * (0.265f + 0.625f * (app.ms.toFloat() / most).coerceIn(0.05f, 1f)), s * (y + 0.107f), s, s, paint)
         }
     }
 }
@@ -139,8 +165,9 @@ class BreatheTile(context: Context) : Tile(context, 3_600_000) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        card(canvas, 0xFF07181C.toInt())
         val s = width.toFloat()
+        paint.shader = RadialGradient(s / 2, s * 0.43f, s * 0.75f, 0xFF17545C.toInt(), 0xFF05161B.toInt(), Shader.TileMode.CLAMP)
+        card(canvas, Color.WHITE)
         val t = System.currentTimeMillis() - started
         val on = started != 0L && t < 60_000
         if (!on) started = 0L
@@ -169,22 +196,31 @@ class BreatheTile(context: Context) : Tile(context, 3_600_000) {
 @SuppressLint("ViewConstructor")
 class CountdownTile(context: Context, private val title: String?, private val date: String?) : Tile(context, 60_000) {
     override fun onDraw(canvas: Canvas) {
-        paint.shader = android.graphics.LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), 0xFFFF5E62.toInt(), 0xFFFF9966.toInt(), Shader.TileMode.CLAMP)
-        card(canvas, Color.WHITE)
-        paint.shader = null
         val s = width.toFloat()
+        paint.shader = android.graphics.LinearGradient(0f, 0f, s * 0.6f, height.toFloat(), intArrayOf(0xFF4B3FE0.toInt(), 0xFFB04BD8.toInt(), 0xFFFF7E6B.toInt()), null, Shader.TileMode.CLAMP)
+        card(canvas, Color.WHITE)
+        // A sun going down in the corner.
+        inside(canvas) {
+            paint.color = Color.WHITE
+            for (r in listOf(0.52f, 0.38f, 0.24f)) {
+                paint.alpha = 26
+                canvas.drawCircle(s * 0.95f, height * 0.98f, s * r, paint)
+            }
+        }
         val left = days(date, Calendar.getInstance())
         paint.color = Color.WHITE
-        paint.typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
-        paint.textSize = s * 0.38f
+        paint.typeface = Face.bold
+        paint.textSize = s * 0.34f
         val w = paint.measureText("$left")
         if (w > s * 0.78f) paint.textSize *= s * 0.78f / w
-        canvas.drawText("$left", s * 0.1f, s * 0.48f, paint)
+        canvas.drawText("$left", s * 0.1f, s * 0.38f, paint)
         paint.typeface = medium
-        paint.textSize = s * 0.09f
-        canvas.drawText(if (left == 0L) "it's today" else if (left == 1L) "day until" else "days until", s * 0.11f, s * 0.62f, paint)
-        paint.textSize = s * 0.12f
-        canvas.fit(title ?: "New Year", s * 0.11f, s * 0.85f, s * 0.78f, paint)
+        paint.textSize = s * 0.085f
+        paint.alpha = 215
+        canvas.drawText(if (left == 0L) "it's today" else if (left == 1L) "day until" else "days until", s * 0.115f, s * 0.76f, paint)
+        paint.alpha = 255
+        paint.textSize = s * 0.11f
+        canvas.fit(title ?: "New Year", s * 0.11f, s * 0.885f, s * 0.78f, paint)
         contentDescription = "Countdown"
     }
 
@@ -206,6 +242,7 @@ class CountdownTile(context: Context, private val title: String?, private val da
 class PhotoTile(context: Context, private val uri: String?) : Tile(context, 3_600_000) {
     private var picture: Bitmap? = cache[uri]
     private var tried = false
+    private var failed = false
 
     override fun onDraw(canvas: Canvas) {
         val s = width.toFloat()
@@ -216,14 +253,14 @@ class PhotoTile(context: Context, private val uri: String?) : Tile(context, 3_60
                 tried = true
                 work.execute {
                     val b = load(context, uri)
-                    post { picture = b; cache[uri] = b; invalidate() }
+                    post { picture = b; cache[uri] = b; failed = b == null; invalidate() }
                 }
             }
             paint.color = 0xB3FFFFFF.toInt()
             paint.typeface = medium
             paint.textAlign = Paint.Align.CENTER
             paint.textSize = s * 0.085f
-            if (uri == null || tried) canvas.drawText(if (uri == null) "Tap to add a photo" else "", s / 2, height / 2f, paint)
+            if (uri == null || failed) canvas.drawText("Tap to add a photo", s / 2, height / 2f, paint)
         } else {
             val scale = maxOf(s / p.width, height.toFloat() / p.height)
             paint.shader = BitmapShader(p, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
@@ -267,6 +304,7 @@ class ControlsBar(context: Context, private val onPress: (String) -> Unit) : Vie
 
     init {
         contentDescription = "Controls"
+        lift { bar(it) }
     }
 
     override fun onAttachedToWindow() {
@@ -279,6 +317,11 @@ class ControlsBar(context: Context, private val onPress: (String) -> Unit) : Vie
         super.onDetachedFromWindow()
     }
 
+    private fun bar(r: Rect) {
+        val h = minOf(height.toFloat(), 88 * unit).toInt()
+        r.set(0, (height - h) / 2, width, (height + h) / 2)
+    }
+
     private fun centre(i: Int) = width * (i + 0.5f) / 4
 
     override fun onDraw(canvas: Canvas) {
@@ -287,13 +330,16 @@ class ControlsBar(context: Context, private val onPress: (String) -> Unit) : Vie
         val p = Palette.of(context)
         val corner = context.corner(h)
         paint.color = p.card
+        paint.shader = android.graphics.LinearGradient(0f, y - h / 2, 0f, y + h / 2, p.card, p.low, Shader.TileMode.CLAMP)
         canvas.drawRoundRect(0f, y - h / 2, width.toFloat(), y + h / 2, corner, corner, paint)
+        paint.shader = null
+        canvas.rim(0f, y - h / 2, width.toFloat(), y + h / 2, corner, unit)
         val r = h * 0.33f
         icons.forEachIndexed { i, d ->
             val lit = i == 0 && torch
             paint.color = if (lit) 0xFFFFD60A.toInt() else p.fill
             canvas.drawCircle(centre(i), y, r, paint)
-            val s = (r * 0.48f).toInt()
+            val s = (r * 0.52f).toInt()
             val x = centre(i).toInt()
             d.setBounds(x - s, y.toInt() - s, x + s, y.toInt() + s)
             d.setTint(if (lit) 0xFF1C1C1E.toInt() else p.text)

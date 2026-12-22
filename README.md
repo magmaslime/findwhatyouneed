@@ -33,7 +33,7 @@ Synthesized sound effects (`tools/make_sounds.py`, no recorded audio) and a pira
 
 The `launcher/` folder holds a second app: an Android home screen that Claude rearranges when you ask. "Put the clock at the bottom", "make a page for games", "all black, text only".
 
-**Widgets:** a calendar that shows events and, when wider, the month, poster clock, now playing, weather, rings, swipeable stacks, a brief (greeting, next events, weather), quick controls, screen time, photo, countdown and breathe, plus widgets from other apps. **Folders** can be edited from the inside, or made big so their apps open with one tap. **Search** sorts apps by kind and works out sums. **Fit wallpaper** finds the subject of a picture with a plain background and places it in the empty space on the first page. **Icons** can be tinted, and a gesture can lock the screen.
+**Widgets:** a calendar that shows events and, when wider, the month, poster clock, now playing, weather, rings, swipeable stacks, a brief (greeting, next events, weather), quick controls, screen time, photo, countdown and breathe, plus widgets from other apps. **Folders** can be edited from the inside, or made big so their apps open with one tap. **Search** sorts apps by kind and works out sums. **Focus** keeps separate screens for work and for the night, switched by hand or by the clock. **Back up** saves every screen and setting to a file (never the API key), and **Smoothness check** shows the real frame rate. **Fit wallpaper** finds the subject of a picture with a plain background and places it in the empty space on the first page. **Icons** can be tinted, and a gesture can lock the screen.
 
 **Download:** [PromptLauncher.apk](https://github.com/magmaslime/findwhatyouneed/releases/latest/download/PromptLauncher.apk) (Android 8 or newer)
 
@@ -63,3 +63,5 @@ Every push to `main` builds the APKs on GitHub Actions and publishes both apps t
 Locally: open the folder in Android Studio, or run `./gradlew assembleRelease`.
 
 Map data © OpenStreetMap contributors. Pirates 20+ only.
+
+The launcher is lettered in [Inter](https://github.com/rsms/inter), under the SIL Open Font License (`launcher/src/main/assets/inter-license.txt`).

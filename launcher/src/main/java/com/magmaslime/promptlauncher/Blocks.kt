@@ -52,11 +52,11 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     private fun dp(v: Int) = (v * density).toInt()
 
     private val font: Typeface = when (theme.font) {
-        "light" -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+        "light" -> Face.light
         "condensed" -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
         "serif" -> Typeface.SERIF
         "mono" -> Typeface.MONOSPACE
-        else -> Typeface.create("sans-serif", Typeface.NORMAL)
+        else -> Face.regular
     }
 
     private val filter = theme.tint?.let { tinted(Color.parseColor(it)) } ?: if (theme.grayscale) GREY else null
@@ -79,7 +79,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 context, item.cards.map { build(Item(it, 0, 0, item.w, item.h)).apply { setPadding(0, 0, 0, 0) } }, (stacks["${item.cards}"] ?: 0).coerceIn(item.cards.indices), Color.parseColor(theme.text),
             ) { stacks["${item.cards}"] = it }
             "brief" -> sized(BriefCard(context), "Brief", item).tap { actions.touched(item) }
-            "screentime" -> tile(ScreenTimeTile(context, actions.usage) { apps[it]?.label }, "Screen time", item, emptyList()).tap { actions.touched(item) }
+            "screentime" -> tile(ScreenTimeTile(context, actions.usage, { apps[it]?.label }) { id -> apps[id]?.let { apps.icon(it, theme.iconShape) } }, "Screen time", item, emptyList()).tap { actions.touched(item) }
             "breathe" -> tile(BreatheTile(context), "Breathe", item, emptyList())
             "countdown" -> tile(CountdownTile(context, item.text, item.format), "Countdown", item, emptyList()).tap { actions.touched(item) }
             "photo" -> PhotoTile(context, item.text).let { sized(it, "Photo", item) }.tap { actions.touched(item) }
@@ -297,6 +297,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         gravity = Gravity.CENTER
         contentDescription = words
         tag = view
+        clipChildren = false // the shadow reaches outside
         addView(capped(view, Int.MAX_VALUE, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         if (theme.labels) addView(
             name(words, item, 11).also { it.gravity = Gravity.CENTER },
@@ -318,6 +319,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             }
         }
         box.contentDescription = words
+        box.clipChildren = false
         box.tag = view
         box.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER_VERTICAL))
         return box
@@ -363,10 +365,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             contentDescription = item.text ?: "Folder"
             val grid = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                background = GradientDrawable().apply {
-                    setColor(0x4DFFFFFF)
-                    cornerRadius = dp(16).toFloat()
-                }
+                background = context.frosted(dp(16).toFloat())
                 setPadding(dp(7), dp(7), dp(7), dp(7))
                 val across = if (big || inside.size > 4) 3 else 2
                 if (big) (background as GradientDrawable).cornerRadius = context.corner(Float.MAX_VALUE)

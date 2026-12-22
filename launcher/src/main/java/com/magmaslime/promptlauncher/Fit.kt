@@ -157,7 +157,7 @@ class FitDialog(context: Context, picture: Bitmap, found: Fit.Found, gap: RectF,
         fun button(words: String, back: Int, ink: Int, action: () -> Unit) = TextView(context).apply {
             text = words
             textSize = 16f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            typeface = Face.medium
             gravity = Gravity.CENTER
             setTextColor(ink)
             setPadding(dp(22), 0, dp(22), 0)

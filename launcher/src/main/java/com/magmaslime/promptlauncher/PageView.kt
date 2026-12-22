@@ -100,7 +100,8 @@ fun FrameLayout.addBadge() {
     clipChildren = false
     clipToPadding = false
     val size = (23 * resources.displayMetrics.density).toInt()
-    addView(Badge(context), FrameLayout.LayoutParams(size, size))
+    // In front of cards, which are lifted off the page.
+    addView(Badge(context).apply { translationZ = 30 * resources.displayMetrics.density }, FrameLayout.LayoutParams(size, size))
 }
 
 /** Moves the badge onto the corner of the icon. Call after layout. */

@@ -122,11 +122,14 @@ class HomeActivity : Activity(), Blocks.Actions {
     @Suppress("DEPRECATION")
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        Face.start(this)
         store = Store(this)
         apps = Apps(this).apply { usePack(store.iconPack); reload() }
         usage = Usage(this, store)
         ranked = Usage.rank(store.opens(), System.currentTimeMillis())
         widgets = HostedWidgets(this) { add(it) }
+        // Redesigns are for the everyday screen.
+        if (store.design < DESIGN && store.mode.isNotEmpty()) store.layoutOf("")?.let { l -> store.switchTo("") { l } }
         val saved = store.layout()
         screen = if (saved != null && store.preset >= Preset.VERSION) saved else {
             store.preset = Preset.VERSION
@@ -192,7 +195,11 @@ class HomeActivity : Activity(), Blocks.Actions {
             couldListen = allowed
             render()
         }
-        if (screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" || "weather" in it.cards } }) Weather.refresh(this)
+        freshen()
+    }
+
+    private fun freshen() {
+        if (screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" || it.type == "brief" || "weather" in it.cards || "brief" in it.cards } }) Weather.refresh(this)
     }
 
     override fun onStart() {
@@ -204,6 +211,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             store.layout()?.let { screen = it; render() }
         }
         rankAgain()
+        clock.run()
         if (!away) return
         away = false
         // Coming back from an app: the home screen settles into place.
@@ -214,6 +222,8 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onStop() {
         super.onStop()
         widgets.stop()
+        main.removeCallbacks(clock)
+        stopMeter()
         away = true
         // Out of sight, so whatever the app was opened from can go without ceremony.
         cancelDrag()
@@ -240,6 +250,189 @@ class HomeActivity : Activity(), Blocks.Actions {
         if (editing) edit(false)
         if (away) scroll.snapTo(0f) else goTo(0)
         page = 0
+    }
+
+    // ---- other screens for other times
+
+    private val clock = object : Runnable {
+        override fun run() {
+            main.removeCallbacks(this)
+            followClock()
+            main.postDelayed(this, 60_000 - System.currentTimeMillis() % 60_000 + 50)
+        }
+    }
+
+    /** Changes screen when a focus begins or ends. Waits while something is open or being moved, unless [now]. */
+    private fun followClock(now: Boolean = false) {
+        val due = Focus.due(store.plans, java.time.LocalDateTime.now())
+        if (due == store.due) return
+        if (!now && (editing || lifted != null || folder != null || showing != null || drawerOpen.target != 0f)) return
+        store.due = due
+        switchMode(due)
+    }
+
+    private fun switchMode(id: String) {
+        if (id == store.mode) return
+        if (editing) edit(false)
+        dropFolder()
+        val everyday = store.layoutOf("") ?: screen
+        screen = store.switchTo(id) { Focus.first(id, everyday, apps.names, ranked) }
+        dropDrawer()
+        page = 0
+        scroll.snapTo(0f)
+        render(glide = true)
+        freshen()
+    }
+
+    private fun focusSheet() {
+        val rows = Rows(this)
+        lateinit var fill: () -> Unit
+        fun clock(t: Int) = android.text.format.DateFormat.getTimeFormat(this).format(java.util.GregorianCalendar(2000, 0, 1, t / 60, t % 60).time)
+        fill = {
+            rows.clear()
+            rows.section("Now showing")
+            for (id in listOf("") + Focus.MODES.map { it.id }) rows.link(Focus.name(id), if (id == store.mode) "✓" else "") {
+                showing?.dismiss()
+                switchMode(id)
+            }
+            for (m in Focus.MODES) {
+                val p = store.plans.getValue(m.id)
+                fun set(new: Focus.Plan) {
+                    store.plans = store.plans + (m.id to new)
+                    followClock(now = true)
+                    fill()
+                }
+                fun time(at: Int, done: (Int) -> Unit) = android.app.TimePickerDialog(this, { _, h, min -> done(h * 60 + min) }, at / 60, at % 60, android.text.format.DateFormat.is24HourFormat(this)).show()
+                rows.section(m.name)
+                rows.toggle("Turn on by itself", p.on, if (m.id == "work") "A calendar and your work apps." else "Dark and grey, with only a few apps.") { set(p.copy(on = !p.on)) }
+                if (!p.on) continue
+                rows.link("From", clock(p.from)) { time(p.from) { set(p.copy(from = it)) } }
+                rows.link("Until", clock(p.to)) { time(p.to) { set(p.copy(to = it)) } }
+                val names = (1..7).map { java.time.DayOfWeek.of(it).getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault()) }
+                val days = when (p.days) {
+                    (1..7).toSet() -> "Every day"
+                    (1..5).toSet() -> "Weekdays"
+                    setOf(6, 7) -> "Weekends"
+                    else -> p.days.sorted().joinToString { names[it - 1] }
+                }
+                rows.link("Days", days) {
+                    val on = BooleanArray(7) { it + 1 in p.days }
+                    AlertDialog.Builder(this).setTitle(m.name).setMultiChoiceItems(names.toTypedArray(), on) { _, i, yes -> on[i] = yes }
+                        .setPositiveButton("Save") { _, _ -> (1..7).filter { on[it - 1] }.toSet().let { if (it.isEmpty()) toast("Choose at least one day") else set(p.copy(days = it)) } }
+                        .setNegativeButton("Cancel", null).show()
+                }
+            }
+        }
+        fill()
+        sheet("Focus", rows)
+    }
+
+    // ---- backup
+
+    private fun backUp() {
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+                    .putExtra(Intent.EXTRA_TITLE, "prompt-launcher-${java.time.LocalDate.now()}.json"), BACKUP_REQUEST,
+            )
+        } catch (_: Exception) {
+            toast("There's no app to save files with")
+        }
+    }
+
+    private fun writeBackup(uri: android.net.Uri) {
+        val text = Backup.write(store, Weather.city(this), widgets::owner).toString(2)
+        thread {
+            // "wt" empties the file first, for when an older, longer backup is replaced.
+            val done = try { contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) }; true } catch (_: Exception) { false }
+            main.post { toast(if (done) "Backed up" else "The backup couldn’t be saved there") }
+        }
+    }
+
+    private fun pickBackup() {
+        try {
+            // Some file apps don't know what kind of file a backup is.
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), RESTORE_REQUEST)
+        } catch (_: Exception) {
+            toast("There's no app to open files with")
+        }
+    }
+
+    private fun readBackup(uri: android.net.Uri) = thread {
+        val text = try {
+            contentResolver.openInputStream(uri)!!.use { s -> s.readNBytesUpTo(4_000_000).toString(Charsets.UTF_8) }
+        } catch (_: Exception) {
+            ""
+        }
+        main.post {
+            if (isDestroyed) return@post
+            val b = Backup.read(text, apps.ids, widgets::owner)
+            if (b == null) toast("That file isn’t a Prompt Launcher backup") else AlertDialog.Builder(this).setTitle("Restore this backup?")
+                .setMessage("It replaces your screens, focus times and settings." + if (b.missing > 0) "\n\n${b.missing} apps or widgets in it aren’t on this phone and will be left out." else "")
+                .setPositiveButton("Restore") { _, _ -> restore(b) }
+                .setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    private fun java.io.InputStream.readNBytesUpTo(most: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val part = ByteArray(16_384)
+        while (out.size() < most) out.write(part, 0, read(part).also { if (it < 0) return out.toByteArray() })
+        return out.toByteArray()
+    }
+
+    private fun restore(b: Backup.Read) {
+        showing?.dismiss(atOnce = true)
+        switchMode("")
+        for (m in Focus.MODES) store.setAside(m.id, b.layouts[m.id])
+        store.plans = Focus.plans(b.plans)
+        store.due = ""
+        store.hidden = b.hidden
+        store.unsuggested = b.unsuggested
+        if (b.iconPack.isEmpty() || IconPack.installed(this).any { it.first == b.iconPack }) {
+            store.iconPack = b.iconPack
+            apps.usePack(b.iconPack)
+        }
+        if (b.city.isNotEmpty() && b.city != Weather.city(this)) Weather.choose(this, b.city)
+        page = 0
+        scroll.snapTo(0f)
+        apply(b.layouts.getValue(""))
+        followClock(now = true)
+        toast("Restored")
+    }
+
+    // ---- smoothness
+
+    private var meter: Meter? = null
+    private var steps: List<Runnable> = emptyList()
+
+    private fun checkSmoothness() {
+        showing?.dismiss(atOnce = true)
+        if (editing) edit(false)
+        if (meter == null) meter = Meter(this, { scroll.value + drawerOpen.value + folderOpen.value }, { checkSmoothness() }, { stopMeter() }).also {
+            root.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP).also { l -> l.setMargins(dp(16), insets.top + dp(8), dp(16), 0) })
+        }
+        val m = meter!!
+        m.begin()
+        steps.forEach { main.removeCallbacks(it) }
+        val moves = (0 until 8).map { i -> Runnable { if (views.size > 1) goTo(if (i % 2 == 0) 1 else 0) else if (i % 2 == 0) openDrawer(false) else closeDrawer() } }
+        val list = moves.mapIndexed { i, r -> 500L + i * 600 to r } + listOf(
+            // The first swipe only wakes the screen up to full speed.
+            1050L to Runnable { m.clear() },
+            5400L to Runnable { openDrawer(false) }, 6200L to Runnable { closeDrawer() },
+            7000L to Runnable { m.done() },
+        )
+        steps = list.map { it.second }
+        list.forEach { (at, r) -> main.postDelayed(r, at) }
+    }
+
+    private fun stopMeter() {
+        steps.forEach { main.removeCallbacks(it) }
+        steps = emptyList()
+        meter?.let { root.removeView(it) }
+        meter = null
     }
 
     private fun rankAgain() {
@@ -497,7 +690,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val searchable = !editing && screen.pages.none { p -> p.items.any { it.type == "search" } }
         if (views.size > 1 || searchable) home.addView(FrameLayout(this).apply {
             if (views.size > 1) addView(Dots(context, views.size, Color.parseColor(theme.text)).also { dots = it }, FrameLayout.LayoutParams(MATCH_PARENT, dp(18), Gravity.CENTER))
-            if (searchable) addView(searchButton().also { pill = it }, FrameLayout.LayoutParams(WRAP_CONTENT, dp(32), Gravity.CENTER))
+            if (searchable) addView(searchRow().also { pill = it }, FrameLayout.LayoutParams(WRAP_CONTENT, dp(32), Gravity.CENTER))
         }, LinearLayout.LayoutParams(MATCH_PARENT, dp(44)))
         if (pill != null) dots?.alpha = 0f
         if (editing) home.addView(editBar(), 0, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)))
@@ -505,7 +698,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             setPadding(dp(8), dp(10), dp(8), dp(10))
             clipChildren = false
             clipToPadding = false // badges hang over the top
-            background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = dp(34).toFloat() }
+            background = frosted(dp(34).toFloat())
         }
         dockItems = screen.dock.withIndex().mapNotNull { (i, id) -> apps[id]?.let { i to blocks.docked(it) } }
         dockItems.forEachIndexed { n, (_, v) ->
@@ -525,15 +718,33 @@ class HomeActivity : Activity(), Blocks.Actions {
         placeHome()
     }
 
+    /** While a focus is on, its symbol sits beside the search button. */
+    private fun searchRow(): View {
+        val mode = Focus.mode(store.mode) ?: return searchButton()
+        return LinearLayout(this).apply {
+            addView(android.widget.ImageView(context).apply {
+                contentDescription = "Focus: ${mode.name}"
+                setImageResource(mode.icon)
+                setColorFilter(Color.parseColor(look().text))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = frosted(dp(16).toFloat())
+                setOnClickListener { focusSheet() }
+            }, LinearLayout.LayoutParams(dp(32), dp(32)).also { it.marginEnd = dp(8) })
+            addView(searchButton(), LinearLayout.LayoutParams(WRAP_CONTENT, dp(32)))
+        }
+    }
+
     /** The small capsule above the dock. */
     private fun searchButton() = TextView(this).apply {
         text = "Search"
         textSize = 13f
         gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
+        typeface = Face.medium
+        val ink = Color.parseColor(look().text)
+        setTextColor(ink)
         setPadding(dp(13), 0, dp(15), 0)
-        background = GradientDrawable().apply { setColor(0x73505055); cornerRadius = dp(16).toFloat() }
-        val glass = getDrawable(R.drawable.ic_search)!!.mutate().apply { setBounds(0, 0, dp(13), dp(13)); setTint(Color.WHITE) }
+        background = frosted(dp(16).toFloat())
+        val glass = getDrawable(R.drawable.ic_search)!!.mutate().apply { setBounds(0, 0, dp(13), dp(13)); setTint(ink) }
         setCompoundDrawablesRelative(glass, null, null, null)
         compoundDrawablePadding = dp(5)
         setOnClickListener { openDrawer(true) }
@@ -1160,6 +1371,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         from.inWindow(), null,
         listOf(
             Choice("Ask Claude", R.drawable.ic_ask) { showAsk() },
+            Choice("Focus", R.drawable.ic_night) { focusSheet() },
             Choice("Fit Wallpaper", R.drawable.ic_image) { fitWallpaper() },
             Choice("Change Wallpaper", R.drawable.ic_image) { startSafely(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
             Choice("Paste a Layout", R.drawable.ic_paste) { paste() },
@@ -1193,7 +1405,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun doneButton() = TextView(this).apply {
         text = "Done"
         textSize = 16f
-        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        typeface = Face.medium
         gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
         setPadding(dp(18), 0, dp(18), 0)
@@ -2083,6 +2295,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.link("Sort apps by use") { apply(Edit.sort(screen, ranked)) }
 
             rows.section("Smart")
+            rows.link("Focus", Focus.name(store.mode), "Other screens for work and for the night.") { focusSheet() }
             rows.toggle("Learn from all app use", usage.hasAccess(), "Better suggestions. This is never sent anywhere.") {
                 allow("Turn on Prompt Launcher in the list that opens.", Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             }
@@ -2109,7 +2322,14 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.section("Prompt Launcher")
             if (!isDefault()) rows.link("Make this my home screen") { becomeDefault() }
             rows.link("Claude", if (store.apiKey.isEmpty()) "No key" else "On") { claudeSettings() }
+            rows.link("Smoothness check", note = "Shows the real frame rate while things move.") { checkSmoothness() }
+            rows.link("Back up", note = "Saves your whole setup to a file, except the API key.") { backUp() }
+            rows.link("Restore a backup") { pickBackup() }
             rows.link("Start over", note = "Brings back the iPhone-style screen. Undo reverses it.", danger = true) {
+                if (store.mode.isNotEmpty()) {
+                    change(Focus.first(store.mode, store.layoutOf("") ?: screen, apps.names, ranked))
+                    return@link
+                }
                 val fresh = Preset.build(apps.names, apps.favourites())
                 change(Preset.arrange(Preset.calm(fresh, apps.ids, apps.phone()) ?: fresh, ranked))
             }
@@ -2220,6 +2440,14 @@ class HomeActivity : Activity(), Blocks.Actions {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         if (widgets.result(request, result)) return
+        if (request == BACKUP_REQUEST) {
+            data?.data?.let { writeBackup(it) }
+            return
+        }
+        if (request == RESTORE_REQUEST) {
+            data?.data?.let { readBackup(it) }
+            return
+        }
         if (request == WALLPAPER_REQUEST) {
             val uri = data?.data ?: return
             kotlin.concurrent.thread {
@@ -2255,6 +2483,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         const val DESIGN = 4
         const val PHOTO_REQUEST = 71
         const val WALLPAPER_REQUEST = 73
+        const val BACKUP_REQUEST = 74
+        const val RESTORE_REQUEST = 75
         const val CALENDAR_REQUEST = 72
     }
 }

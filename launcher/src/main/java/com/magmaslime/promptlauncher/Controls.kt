@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -28,7 +27,7 @@ class Scrubber(context: Context, private val onLetter: (String) -> Unit) : View(
     private val unit = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = Face.medium
     }
     private var at = -1
     private val step get() = minOf(20 * unit, height / maxOf(1f, letters.size.toFloat()))

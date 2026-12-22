@@ -34,6 +34,9 @@ class HostedWidgets(private val activity: Activity, private val onReady: (Item) 
         emptyList()
     }
 
+    /** The widget one of our numbers stands for; null if it is not ours. */
+    fun owner(id: Int): String? = quietly { if (id in host.appWidgetIds) manager.getAppWidgetInfo(id)?.provider?.flattenToString() else null }
+
     /** Widget views are kept, so redrawing the home screen doesn't make them flicker. */
     fun view(id: Int): View {
         val info = quietly { manager.getAppWidgetInfo(id) }

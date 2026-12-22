@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
@@ -151,7 +150,7 @@ class Sheet(context: Context, title: String, bottom: Int, content: View, done: (
         head.addView(heading.apply {
             text = title
             textSize = 20f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Face.medium
             setTextColor(Color.WHITE)
             setPadding(dp(22), dp(14), dp(22), dp(12))
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))

@@ -26,7 +26,7 @@ class StackView(context: Context, private val cards: List<View>, start: Int, pri
     val current get() = Math.round(at.target).coerceIn(0, cards.lastIndex)
 
     init {
-        clipChildren = true
+        clipChildren = false
         contentDescription = "Widget stack"
         cards.forEach { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
     }
@@ -56,7 +56,11 @@ class StackView(context: Context, private val cards: List<View>, start: Int, pri
 
     /** Dots on the right edge, only while changing. */
     override fun dispatchDraw(canvas: Canvas) {
+        canvas.save()
+        // At rest nothing is cut off, so the card keeps its shadow.
+        if (abs(at.value - Math.round(at.value)) > 0.001f) canvas.clipRect(0, 0, width, height)
         super.dispatchDraw(canvas)
+        canvas.restore()
         if (dots <= 0f) return
         val gap = 10 * unit
         val top = height / 2f - gap * (cards.size - 1) / 2

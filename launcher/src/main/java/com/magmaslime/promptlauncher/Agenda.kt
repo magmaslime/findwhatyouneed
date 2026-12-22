@@ -125,7 +125,7 @@ object Agenda {
  */
 @SuppressLint("ViewConstructor")
 class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60_000) {
-    private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val medium get() = Face.medium
 
     init {
         Agenda.attach(this)
@@ -136,7 +136,7 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
         val p = Palette.of(context)
         // Darker on white, where a bright accent is hard to read.
         val accent = if (p.night) colour else FloatArray(3).also { Color.colorToHSV(colour, it) }.let { it[2] = minOf(it[2], 0.68f); Color.HSVToColor(it) }
-        card(canvas, p.card)
+        card(canvas, p.card, p.low)
         val w = width.toFloat()
         val h = height.toFloat()
         val dp = resources.displayMetrics.density
@@ -166,7 +166,7 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
             }
             if (empty != null) {
                 text(empty.first, x, y + 13 * u, 14f, p.text, room)
-                text(empty.second, x, y + 30 * u, 12f, p.faint, room, Typeface.DEFAULT)
+                text(empty.second, x, y + 30 * u, 12f, p.faint, room, Face.regular)
                 return 0
             }
             var top = y
@@ -177,7 +177,7 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
                 canvas.drawRoundRect(x, top, x + 3.5f * u, top + 31 * u, 2 * u, 2 * u, paint)
                 text(e.title, x + 10 * u, top + 12.5f * u, 14f, p.text, room - 10 * u)
                 val more = if (e.place.isNotEmpty() && w > 260 * dp) " · " + e.place else ""
-                text(Agenda.time(context, d, e, now) + more, x + 10 * u, top + 28 * u, 12f, p.faint, room - 10 * u, Typeface.DEFAULT)
+                text(Agenda.time(context, d, e, now) + more, x + 10 * u, top + 28 * u, 12f, p.faint, room - 10 * u, Face.regular)
                 top += 39 * u
                 shown++
             }

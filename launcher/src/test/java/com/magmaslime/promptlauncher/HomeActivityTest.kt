@@ -113,7 +113,36 @@ class HomeActivityTest {
         val c = Canvas(b)
         c.drawColor(if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFC0C0C0.toInt()) // stands in for the wallpaper
         window.draw(c)
-        File(folder, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        (withShadows() ?: b).let { p -> File(folder, "$name.png").outputStream().use { p.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+    }
+
+    /** Draws the way a phone does, on the graphics chip's path, which is the only one that has shadows. Null if this computer can't. */
+    private fun withShadows(): Bitmap? = try {
+        val w = window.width
+        val h = window.height
+        val node = android.graphics.RenderNode("shot").apply { setPosition(0, 0, w, h) }
+        val c = node.beginRecording()
+        c.drawColor(if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFBFBFBF.toInt())
+        c.enableZ()
+        window.draw(c)
+        c.disableZ()
+        node.endRecording()
+        val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 1)
+        val r = android.graphics.HardwareRenderer()
+        r.setSurface(reader.surface)
+        r.setLightSourceGeometry(w / 2f, 0f, 1800f, 2400f)
+        r.setLightSourceAlpha(0.039f, 0.19f)
+        r.setContentRoot(node)
+        r.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+        val image = reader.acquireNextImage()
+        val plane = image.planes[0]
+        val b = Bitmap.createBitmap(plane.rowStride / plane.pixelStride, h, Bitmap.Config.ARGB_8888)
+        b.copyPixelsFromBuffer(plane.buffer)
+        r.destroy()
+        Bitmap.createBitmap(b, 0, 0, w, h)
+    } catch (e: Throwable) {
+        System.getenv("SCREENSHOTS")?.let { File(it, "no-shadows.txt").writeText(e.stackTraceToString()) }
+        null
     }
 
     private fun touch(x1: Float, y1: Float, x2: Float = x1, y2: Float = y1, hold: Long = 0) {
@@ -456,6 +485,116 @@ class HomeActivityTest {
         home.fit(busy).dismiss()
     }
 
+    @Test fun focusHasItsOwnScreen() {
+        relaunchCalm()
+        val everyday = saved()
+        more("Focus")
+        press("Night")
+        settle()
+        assertEquals("night", store().mode)
+        assertTrue(saved().theme.grayscale)
+        assertNotNull(described("Focus: Night"))
+        shot("17-night")
+        // Changes stay with the screen they were made on, and so does undo.
+        val changed = saved().let { it.copy(gestures = it.gestures + ("doubleTap" to "lock")) }
+        store().save(changed, saved())
+        press("Focus: Night")
+        shot("17-focus")
+        press("Everyday")
+        settle()
+        assertEquals(everyday, saved())
+        assertEquals(changed, store().layoutOf("night"))
+        controller.destroy()
+
+        // All day, every day: the clock brings it on, a choice by hand holds, and turning it off ends it.
+        store().plans = store().plans + ("night" to Focus.Plan(true, 0, 0, (1..7).toSet()))
+        launch()
+        assertEquals("night", store().mode)
+        assertEquals(changed, saved())
+        press("Focus: Night")
+        press("Everyday")
+        controller.destroy()
+        launch()
+        assertEquals("", store().mode)
+        store().plans = store().plans + ("night" to Focus.Plan(false, 0, 0, (1..7).toSet()))
+        store().switchTo("night") { error("already there") }
+        controller.destroy()
+        launch()
+        assertEquals("", store().mode)
+        assertEquals(everyday, saved())
+    }
+
+    @Test fun backupComesBack() {
+        val widget = Item("widget", 0, 0, 1, 1, widget = 7)
+        val mine = saved().let { l -> l.copy(pages = l.pages + Page(4, 6, listOf(widget, Item("text", 0, 1, 4, 1, text = "日本 “hi”")))) }
+        store().save(mine, null)
+        store().hidden = setOf("app.chess")
+        store().apiKeyForTest("sk-secret")
+        controller.destroy()
+        launch()
+        val file = File.createTempFile("backup", ".json")
+        val uri = android.net.Uri.fromFile(file)
+        shadowOf(app.contentResolver).registerOutputStreamSupplier(uri) { file.outputStream() }
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { file.inputStream() }
+        fun answer(row: String) {
+            more("Settings")
+            tap(row)
+            val asked = shadowOf(home).nextStartedActivityForResult
+            shadowOf(home).receiveResult(asked.intent, android.app.Activity.RESULT_OK, Intent().setData(uri))
+            repeat(20) { Thread.sleep(20); settle() }
+        }
+        answer("Back up")
+        assertTrue(file.length() > 100)
+        assertTrue("secret" !in file.readText())
+
+        controller.destroy()
+        app.getSharedPreferences("launcher", 0).edit().clear().commit()
+        store().save(Preset.build(names.associateBy { "app.${it.lowercase()}" }.toSortedMap(), emptyList()).copy(dock = listOf("app.maps")), null)
+        store().preset = Preset.VERSION
+        store().design = 99
+        launch()
+        answer("Restore a backup")
+        val dialog = ShadowAlertDialog.getLatestDialog() as AlertDialog
+        // A widget number from before can't be trusted.
+        assertTrue(shadowOf(dialog).message.toString().contains("1 apps or widgets"))
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        settle()
+        assertEquals(mine.copy(pages = mine.pages.map { p -> p.copy(items = p.items - widget) }), saved())
+        assertEquals(setOf("app.chess"), store().hidden)
+        // Undo goes back to before.
+        assertEquals(listOf("app.maps"), store().undo()!!.dock)
+
+        file.writeText("{\"hello\":1}")
+        assertNull(Backup.read(file.readText(), emptySet()) { null })
+    }
+
+    private fun Store.apiKeyForTest(k: String) = app.getSharedPreferences("launcher", 0).edit().putString("key", k).commit()
+
+    /** Presses a row that may be scrolled out of sight. */
+    private fun tap(row: String) {
+        described(row)!!.performClick()
+        settle()
+    }
+
+    @Test fun smoothnessCheckMeasures() {
+        relaunchCalm()
+        more("Settings")
+        // The meter asks for every frame, so frames must take time here as they do on a phone.
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
+        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
+        tap("Smoothness check")
+        val meter = find { it is Meter } as Meter
+        fun run(ms: Int, step: Long) = repeat(ms / step.toInt()) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(step)) }
+        run(8000, 16)
+        // Frames came every 16 ms, and it has to say so.
+        assertTrue("${meter.report?.fps}", meter.report!!.fps in 58..64)
+        assertEquals("Smooth", meter.report!!.verdict)
+        assertNotNull(text(meter.report!!.verdict))
+        shot("18-smooth")
+        press("Close")
+        assertNull(find { it is Meter })
+    }
+
     /** Answers like the phone's calendar storage. */
     class FakeCalendar : android.content.ContentProvider() {
         override fun onCreate() = true
@@ -734,6 +873,14 @@ class HomeActivityTest {
         store().design = 0
         shadowOf(app.getSystemService(android.os.BatteryManager::class.java)).setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY, 89)
         weather("Tokyo", 61)
+        val used = shadowOf(app.getSystemService(android.app.usage.UsageStatsManager::class.java))
+        val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val each = (System.currentTimeMillis() - midnight) / 10
+        listOf("com.brave.browser" to 5, "com.google.android.youtube" to 3, "com.facebook.orca" to 1).fold(midnight) { t, (id, n) ->
+            used.addEvent(id, t, android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND)
+            used.addEvent(id, t + each * n, android.app.usage.UsageEvents.Event.MOVE_TO_BACKGROUND)
+            t + each * n
+        }
         launch()
         assertEquals(listOf("com.samsung.android.dialer", "com.facebook.orca", "com.brave.browser"), saved().dock)
         assertEquals(Edit.apps(old) - Edit.apps(saved()), emptySet<String>())
@@ -749,9 +896,21 @@ class HomeActivityTest {
         settle()
         shot("9-custom-2")
         goRight()
-        settle()
+        shot("9-custom-3") // drawing is what makes it look up the screen time
+        repeat(5) { Thread.sleep(60); settle() }
         shot("9-custom-3")
-        goLeft()
+        val everyday = saved()
+        for (m in Focus.MODES) {
+            val names = ids.associateWith { it }
+            store().switchTo(m.id) { Focus.first(m.id, everyday, names, emptyList()) }
+            controller.destroy()
+            launch()
+            shot("9-${m.id}")
+        }
+        store().switchTo("") { everyday }
+        controller.destroy()
+        launch()
+        goRight()
         settle()
         val (x, y) = centre(described("Japan")!!)
         touch(x, y)

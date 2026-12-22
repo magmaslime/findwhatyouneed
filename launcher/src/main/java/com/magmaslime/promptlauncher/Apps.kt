@@ -203,6 +203,8 @@ class Apps(private val context: Context) {
                 icon.draw(canvas)
             }
         }
+        // A hint of an edge, so white icons don't melt into a pale wallpaper.
+        canvas.drawPath(outline, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f; color = 0x1F000000 })
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
         canvas.saveLayer(0f, 0f, f, f, paint)
         canvas.drawPath(outline, Paint(Paint.ANTI_ALIAS_FLAG))

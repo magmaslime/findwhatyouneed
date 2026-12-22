@@ -36,7 +36,7 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
     private var art: Bitmap? = null
     private var tint = 0xFF1C1C1E.toInt()
     private val card = RectF()
-    private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val medium get() = Face.medium
 
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { follow(it.orEmpty()) }
     private val changes = object : MediaController.Callback() {
@@ -119,6 +119,10 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
         }
     }
 
+    init {
+        lift { val h = minOf(height, (88 * unit).toInt()); it.set(0, (height - h) / 2, width, (height + h) / 2) }
+    }
+
     private fun button(i: Int) = card.right - unit * (24 + 44 * (2 - i))
 
     override fun onDraw(canvas: Canvas) {
@@ -126,7 +130,11 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
         val top = (height - h) / 2
         card.set(0f, top, width.toFloat(), top + h)
         paint.color = tint
+        val hsv = FloatArray(3).also { Color.colorToHSV(tint, it) }.also { it[2] = minOf(1f, it[2] * 1.45f) }
+        paint.shader = android.graphics.LinearGradient(0f, card.top, card.right, card.bottom, Color.HSVToColor(hsv), tint, Shader.TileMode.CLAMP)
         canvas.drawRoundRect(card, context.corner(h), context.corner(h), paint)
+        paint.shader = null
+        canvas.rim(card.left, card.top, card.right, card.bottom, context.corner(h), unit)
 
         val pad = 12 * unit
         val side = h - 2 * pad
@@ -166,7 +174,7 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
         }
         val title = m?.getString(MediaMetadata.METADATA_KEY_TITLE)
         line(title ?: "Nothing playing", 15.5f, top + h * 0.4f, medium, Color.WHITE)
-        line(if (title == null) "Shows up with music" else m.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(), 13f, top + h * 0.61f, Typeface.DEFAULT, 0xB3FFFFFF.toInt())
+        line(if (title == null) "Shows up with music" else m.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(), 13f, top + h * 0.61f, Face.regular, 0xB3FFFFFF.toInt())
 
         val s = player?.playbackState
         val length = m?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0
