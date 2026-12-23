@@ -92,6 +92,20 @@
             </intent-filter>
         </service>
 
+        <!-- The live wallpaper; only Android itself can start it -->
+        <service
+            android:name=".Live"
+            android:exported="true"
+            android:label="Living picture"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/live" />
+        </service>
+
         <!-- Turns the screen off for the lock gesture, once the user allows it -->
         <service
             android:name=".Locker"

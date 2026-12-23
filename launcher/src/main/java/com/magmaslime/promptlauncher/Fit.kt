@@ -147,7 +147,7 @@ class FitView(context: Context, private val picture: Bitmap, private val found: 
 }
 
 /** Covers the whole screen, bars included, so that what is seen is where things end up. */
-class FitDialog(context: Context, picture: Bitmap, found: Fit.Found, gap: RectF, front: Bitmap, private val onSet: (Bitmap) -> Unit) :
+class FitDialog(context: Context, picture: Bitmap, found: Fit.Found, gap: RectF, front: Bitmap, action: String = "Set Wallpaper", private val onSet: (Bitmap) -> Unit) :
     Dialog(context, android.R.style.Theme_Translucent_NoTitleBar) {
     val view = FitView(context, picture, found, gap, front)
 
@@ -177,7 +177,7 @@ class FitDialog(context: Context, picture: Bitmap, found: Fit.Found, gap: RectF,
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(LinearLayout(context).apply {
                 addView(button("Cancel", 0x2EFFFFFF, Color.WHITE) { dismiss() }, LinearLayout.LayoutParams(0, dp(48), 1f).also { it.marginEnd = dp(10) })
-                addView(button("Set Wallpaper", Color.WHITE, 0xFF1C1C1E.toInt()) { onSet(view.result()); dismiss() }, LinearLayout.LayoutParams(0, dp(48), 1.4f))
+                addView(button(action, Color.WHITE, 0xFF1C1C1E.toInt()) { onSet(view.result()); dismiss() }, LinearLayout.LayoutParams(0, dp(48), 1.4f))
             })
         }
         setContentView(FrameLayout(context).apply {

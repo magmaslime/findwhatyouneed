@@ -747,6 +747,26 @@ class HomeActivityTest {
         assertEquals(0f, home.window.attributes.preferredRefreshRate, 0f)
     }
 
+    @Test fun pictureComesToLife() {
+        relaunchCalm()
+        more("Live Wallpaper")
+        assertEquals("android.provider.action.PICK_IMAGES", shadowOf(home).nextStartedActivityForResult.intent.action)
+        Live.file(app).delete()
+        while (shadowOf(app).nextStartedActivity != null) Unit // the picker was looked at above
+        val dialog = home.fit(Cats.drawing(1080, 1920), live = true)
+        settle()
+        val button = find(dialog.window!!.decorView) { it is TextView && it.text.toString() == "Bring to Life" }!!
+        button.performClick()
+        var sent: Intent? = null
+        repeat(300) { if (sent == null) { Thread.sleep(20); settle(); sent = shadowOf(app).nextStartedActivity } }
+        assertEquals("android.service.wallpaper.CHANGE_LIVE_WALLPAPER", sent!!.action)
+        @Suppress("DEPRECATION")
+        assertEquals(ComponentName(app, Live::class.java), sent!!.getParcelableExtra("android.service.wallpaper.extra.LIVE_WALLPAPER_COMPONENT"))
+        val kept = android.graphics.BitmapFactory.decodeFile(Live.file(app).path)
+        assertEquals(window.width, kept.width)
+        assertEquals(3, Cats(kept, Fit.find(kept).color).cats.size)
+    }
+
     @Test fun photosComeFromThePhotoPicker() {
         Weather.places = "http://127.0.0.1:1"
         store().save(Layout(Theme(), listOf(Page(4, 6, listOf(Item("photo", 0, 0, 2, 2)))), emptyList(), emptyMap()), null)

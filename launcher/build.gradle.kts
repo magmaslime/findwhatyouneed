@@ -48,7 +48,7 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        unitTests.all { test -> test.maxParallelForks = 2 }
+        unitTests.all { test -> test.maxParallelForks = 3 }
     }
 
     lint {

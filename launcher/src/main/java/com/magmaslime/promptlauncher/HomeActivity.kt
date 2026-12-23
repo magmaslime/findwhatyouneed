@@ -610,11 +610,11 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private var darkInk = false
 
-    private fun fitWallpaper() {
+    private fun fitWallpaper(live: Boolean = false) {
         toast("Pick your wallpaper picture")
         try {
             @Suppress("DEPRECATION")
-            pickPicture(WALLPAPER_REQUEST)
+            pickPicture(if (live) LIVE_REQUEST else WALLPAPER_REQUEST)
         } catch (_: Exception) {
             toast("There's no app to pick a picture with")
         }
@@ -638,7 +638,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         return r.apply { inset(dp(4).toFloat(), dp(12).toFloat()) }
     }
 
-    fun fit(picture: Bitmap, found: Fit.Found = Fit.find(picture)): FitDialog {
+    fun fit(picture: Bitmap, found: Fit.Found = Fit.find(picture), live: Boolean = false): FitDialog {
         if (editing) edit(false)
         closeFolder()
         showing?.dismiss(atOnce = true)
@@ -650,7 +650,19 @@ class HomeActivity : Activity(), Blocks.Actions {
         root.measure(View.MeasureSpec.makeMeasureSpec(root.width, measure), View.MeasureSpec.makeMeasureSpec(root.height, measure))
         root.layout(root.left, root.top, root.right, root.bottom)
         home.draw(Canvas(front))
-        return FitDialog(this, picture, found, gap(), front) { useWallpaper(it) }.also { it.show() }
+        return FitDialog(this, picture, found, gap(), front, if (live) "Bring to Life" else "Set Wallpaper") { if (live) bringToLife(it) else useWallpaper(it) }.also { it.show() }
+    }
+
+    /** Gives the picture to the live wallpaper, and lets Android ask to turn that on if it isn't yet. */
+    private fun bringToLife(b: Bitmap) = kotlin.concurrent.thread {
+        val done = try { Live.use(this, b); true } catch (_: Exception) { false }
+        main.post {
+            when {
+                !done -> toast("The picture couldn’t be saved")
+                Live.on(this) -> toast("Wallpaper changed")
+                !startSafely(Live.preview(this)) && !startSafely(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)) -> toast("This phone doesn’t offer live wallpapers")
+            }
+        }
     }
 
     private fun useWallpaper(b: Bitmap) = kotlin.concurrent.thread {
@@ -1457,6 +1469,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             Choice("Ask Claude", R.drawable.ic_ask) { showAsk() },
             Choice("Focus", R.drawable.ic_night) { focusSheet() },
             Choice("Fit Wallpaper", R.drawable.ic_image) { fitWallpaper() },
+            Choice("Live Wallpaper", R.drawable.ic_live) { fitWallpaper(live = true) },
             Choice("Change Wallpaper", R.drawable.ic_image) { startSafely(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
             Choice("Paste a Layout", R.drawable.ic_paste) { paste() },
             Choice("Settings", R.drawable.ic_settings) { settings() },
@@ -2484,13 +2497,14 @@ class HomeActivity : Activity(), Blocks.Actions {
             data?.data?.let { readBackup(it) }
             return
         }
-        if (request == WALLPAPER_REQUEST) {
+        if (request == WALLPAPER_REQUEST || request == LIVE_REQUEST) {
             val uri = data?.data ?: return
             kotlin.concurrent.thread {
                 val picture = Fit.load(this, uri)
                 val found = picture?.let { Fit.find(it) }
                 main.post {
-                    if (picture == null || found == null) toast("That picture couldn’t be opened") else if (!isDestroyed) fit(picture, found)
+                    if (picture == null || found == null) toast("That picture couldn’t be opened") else if (request == LIVE_REQUEST && found.box == null) toast("Living pictures need a plain background, like your cats on white")
+                    else if (!isDestroyed) fit(picture, found, live = request == LIVE_REQUEST)
                 }
             }
             return
@@ -2523,6 +2537,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val OWN: List<Triple<String, String, (HomeActivity) -> Unit>> = listOf(
             Triple("Launcher settings", "home screen options icons", { it.settings() }),
             Triple("Focus", "work night mode", { it.focusSheet() }),
+            Triple("Live wallpaper", "cats animated background", { it.fitWallpaper(live = true) }),
             Triple("Smoothness check", "fps frame rate hz", { it.checkSmoothness() }),
             Triple("Power use", "battery launcher", { it.powerSheet() }),
             Triple("Rearrange the home screen", "edit move widgets", { it.edit(true) }),
@@ -2532,6 +2547,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         const val DESIGN = 4
         const val PHOTO_REQUEST = 71
         const val WALLPAPER_REQUEST = 73
+        const val LIVE_REQUEST = 77
         const val BACKUP_REQUEST = 74
         const val RESTORE_REQUEST = 75
         const val CALENDAR_REQUEST = 72
