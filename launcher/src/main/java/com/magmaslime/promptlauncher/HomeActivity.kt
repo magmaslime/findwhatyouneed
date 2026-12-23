@@ -599,16 +599,28 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     /** Whether dark writing suits the wallpaper. */
     private fun lightWallpaper(): Boolean {
+        glare = false
+        if (Live.on(this)) Live.back(this)?.let { back ->
+            val l = Color.luminance(back)
+            glare = l > 0.7f
+            return l > 0.35f
+        }
         if (Build.VERSION.SDK_INT < 27) return false
         val c = try {
             WallpaperManager.getInstance(this).getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
         } catch (_: Exception) {
             null
         } ?: return false
-        return c.primaryColor.luminance() > 0.35f
+        val dark = Build.VERSION.SDK_INT >= 31 && c.colorHints and android.app.WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
+        return dark || c.primaryColor.luminance() > 0.35f
     }
 
     private var darkInk = false
+
+    /** The live wallpaper is so bright that white text would vanish on it, even if white was chosen. */
+    private var glare = false
+        set(v) { field = v; whiteBehind = v }
+    private fun suits() = screen.theme.text == "auto" || (glare && Color.luminance(Color.parseColor(screen.theme.text)) > 0.6f)
 
     private fun fitWallpaper(live: Boolean = false) {
         toast("Pick your wallpaper picture")
@@ -685,7 +697,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     /** The theme with an actual colour in place of "auto". */
-    private fun look(): Theme = screen.theme.let { if (it.text == "auto") it.copy(text = if (darkInk) "#1C1C1E" else "#FFFFFF") else it }
+    private fun look(): Theme = screen.theme.let { if (suits()) it.copy(text = if (darkInk) "#1C1C1E" else "#FFFFFF") else it }
 
     override fun widget(id: Int) = widgets.view(id)
     override fun shortcut(item: Item) {
@@ -924,7 +936,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val seen = if (home.alpha > 0f) View.VISIBLE else View.INVISIBLE
         if (home.visibility != seen) home.visibility = seen
         // Status bar icons go dark on a light wallpaper, unless something dark covers it.
-        val light = darkInk && screen.theme.text == "auto" && depth < 0.35f
+        val light = darkInk && suits() && depth < 0.35f
         val bars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         @Suppress("DEPRECATION")
         window.decorView.let { v ->

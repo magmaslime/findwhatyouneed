@@ -107,11 +107,13 @@ class HomeActivityTest {
 
     private val window: View get() = home.window.decorView
 
+    private var backdrop: Int? = null
+
     private fun shot(name: String) {
         val folder = System.getenv("SCREENSHOTS") ?: return
         val b = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
-        c.drawColor(if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFC0C0C0.toInt()) // stands in for the wallpaper
+        c.drawColor(backdrop ?: if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFC0C0C0.toInt()) // stands in for the wallpaper
         window.draw(c)
         (withShadows() ?: b).let { p -> File(folder, "$name.png").outputStream().use { p.compress(Bitmap.CompressFormat.PNG, 100, it) } }
     }
@@ -122,7 +124,7 @@ class HomeActivityTest {
         val h = window.height
         val node = android.graphics.RenderNode("shot").apply { setPosition(0, 0, w, h) }
         val c = node.beginRecording()
-        c.drawColor(if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFBFBFBF.toInt())
+        c.drawColor(backdrop ?: if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFBFBFBF.toInt())
         c.enableZ()
         window.draw(c)
         c.disableZ()
@@ -765,6 +767,27 @@ class HomeActivityTest {
         val kept = android.graphics.BitmapFactory.decodeFile(Live.file(app).path)
         assertEquals(window.width, kept.width)
         assertEquals(3, Cats(kept, Fit.find(kept).color).cats.size)
+    }
+
+    @Test @Config(qualifiers = "+night") fun textTurnsDarkOnAWhiteLiveWallpaper() {
+        val white = Bitmap.createBitmap(1080, 2340, Bitmap.Config.ARGB_8888).also { Canvas(it).apply { drawColor(Color.WHITE); drawRect(300f, 900f, 700f, 1500f, android.graphics.Paint()) } }
+        Live.use(app, white)
+        assertEquals(Color.WHITE, Live.back(app))
+        val name = ComponentName(app, Live::class.java)
+        shadowOf(app).grantPermissions("android.permission.SET_WALLPAPER_COMPONENT")
+        val manager = app.getSystemService(android.app.WallpaperManager::class.java)
+        manager.javaClass.getMethod("setWallpaperComponent", ComponentName::class.java).invoke(manager, name)
+        assertTrue("not seen as on", Live.on(app))
+        for (ink in listOf("auto", "#FFFFFF")) {
+            store().save(Layout(Theme(background = "#00000000", text = ink, iconShape = "rounded"), listOf(Page(4, 6, listOf(Item("hero", 0, 0, 4, 2), Item("folder", 0, 3, 2, 2, text = "Games", apps = listOf("app.chess", "app.racer")), Item("app", 0, 5, 1, 1, app = "app.chess")))), listOf("app.phone", "app.chat"), emptyMap()), null)
+            controller.destroy()
+            launch()
+            val label = find { it is TextView && it.text.toString() == "Search" } as TextView
+            assertTrue("$ink gives light text on white", Color.luminance(label.currentTextColor) < 0.2f)
+            backdrop = Color.WHITE
+            shot("22-white-${ink.trim('#')}")
+            backdrop = null
+        }
     }
 
     @Test fun photosComeFromThePhotoPicker() {

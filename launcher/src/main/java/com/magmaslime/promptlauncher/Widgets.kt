@@ -109,10 +109,15 @@ fun Canvas.rim(l: Float, t: Float, r: Float, b: Float, corner: Float, unit: Floa
     drawRoundRect(l + half, t + half, r - half, b - half, corner - half, corner - half, edge)
 }
 
+/** The wallpaper is nearly white, on which white glass can't be seen. */
+var whiteBehind = false
+
 /** Frosted glass, for the dock, folders and buttons that lie on the wallpaper. */
-fun Context.frosted(corner: Float) = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x66FFFFFF, 0x3DFFFFFF)).apply {
+fun Context.frosted(corner: Float, smoky: Boolean = whiteBehind) = GradientDrawable(
+    GradientDrawable.Orientation.TOP_BOTTOM, if (smoky) intArrayOf(0x14000000, 0x1F000000) else intArrayOf(0x66FFFFFF, 0x3DFFFFFF),
+).apply {
     cornerRadius = corner
-    setStroke(maxOf(1, (resources.displayMetrics.density * 0.7f).toInt()), 0x4DFFFFFF)
+    setStroke(maxOf(1, (resources.displayMetrics.density * 0.7f).toInt()), if (smoky) 0x14000000 else 0x4DFFFFFF)
 }
 
 /** Every card has the corners the phone gives its own widgets; only small previews have tighter ones. */

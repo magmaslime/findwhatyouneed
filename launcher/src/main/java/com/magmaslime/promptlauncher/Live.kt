@@ -5,7 +5,6 @@ import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -27,12 +26,6 @@ import kotlin.math.max
 class Live : WallpaperService() {
     override fun onCreateEngine(): Engine = Home()
 
-    /** Dark mode went on or off. */
-    override fun onConfigurationChanged(c: Configuration) {
-        super.onConfigurationChanged(c)
-        homes.toList().forEach { it.run() }
-    }
-
     private inner class Home : Engine(), Choreographer.FrameCallback {
         private val main = Handler(Looper.getMainLooper())
         private var cats: Cats? = null
@@ -48,7 +41,7 @@ class Live : WallpaperService() {
         private var wide = 0
         private var high = 0
         private val wake = Runnable { start() }
-        private val renew = Runnable { load(); paint() }
+        private val renew = Runnable { load() }
 
         override fun onCreate(holder: SurfaceHolder) {
             super.onCreate(holder)
@@ -88,11 +81,14 @@ class Live : WallpaperService() {
             kotlin.concurrent.thread(priority = Thread.MIN_PRIORITY + 1) {
                 val b = (if (now > 0) BitmapFactory.decodeFile(file.path) else null) ?: Cats.drawing(w, h)
                 main.post { if (now == read) { cats = null; picture = b; paint(); tell() } }
-                val found = Cats(b, Fit.find(b).color)
+                val color = Fit.find(b).color
+                keep(this@Live, color)
+                val found = Cats(b, color)
                 main.post {
                     if (now != read) return@post
                     cats = found
                     picture = null
+                    tell()
                     if (seen) { found.hello(); start() }
                 }
             }
@@ -100,10 +96,14 @@ class Live : WallpaperService() {
 
         private fun tell() { if (Build.VERSION.SDK_INT >= 27) notifyColorsChanged() }
 
-        /** Tells home screens whether dark or light text can be read on it. */
-        override fun onComputeColors(): WallpaperColors? = if (Build.VERSION.SDK_INT < 27) null else (picture ?: cats?.let { c ->
-            Bitmap.createBitmap(c.width / 8, c.height / 8, Bitmap.Config.ARGB_8888).also { b -> Canvas(b).apply { scale(0.125f, 0.125f); c.draw(this) } }
-        })?.let { WallpaperColors.fromBitmap(it) }
+        /** Tells home screens and the status bar whether dark or light text can be read on it: the background decides, not the cats. */
+        override fun onComputeColors(): WallpaperColors? {
+            if (Build.VERSION.SDK_INT < 27) return null
+            val back = back(this@Live) ?: Cats.GREY
+            val c = android.graphics.Color.valueOf(back)
+            return if (Build.VERSION.SDK_INT >= 31) WallpaperColors(c, null, null, if (c.luminance() > 0.5f) WallpaperColors.HINT_SUPPORTS_DARK_TEXT else WallpaperColors.HINT_SUPPORTS_DARK_THEME)
+            else WallpaperColors(c, null, null)
+        }
 
         override fun onVisibilityChanged(visible: Boolean) {
             seen = visible
@@ -163,8 +163,6 @@ class Live : WallpaperService() {
                 canvas.translate((canvas.width - w * k) / 2, (canvas.height - h * k) / 2)
                 canvas.scale(k, k)
                 if (c != null) c.draw(canvas) else canvas.drawBitmap(p!!, 0f, 0f, null)
-                // Phones dim ordinary wallpapers in dark mode, but leave this one to do it itself.
-                if (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) canvas.drawColor(0x40000000)
             } finally {
                 try { holder.unlockCanvasAndPost(canvas) } catch (_: Exception) { }
             }
@@ -197,8 +195,15 @@ class Live : WallpaperService() {
             val new = File(c.filesDir, "live.new")
             new.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
             check(new.renameTo(file(c)))
+            keep(c, Fit.find(b).color)
             Handler(Looper.getMainLooper()).post { homes.toList().forEach { it.run() } }
         }
+
+        private fun prefs(c: Context) = c.getSharedPreferences("live", Context.MODE_PRIVATE)
+        private fun keep(c: Context, color: Int) = prefs(c).edit().putInt("back", color).apply()
+
+        /** The colour behind the cats, once a picture has been looked at. */
+        fun back(c: Context): Int? = prefs(c).run { if (contains("back")) getInt("back", 0) else null }
 
         fun on(c: Context) = try { WallpaperManager.getInstance(c).wallpaperInfo?.component == ComponentName(c, Live::class.java) } catch (_: Exception) { false }
 

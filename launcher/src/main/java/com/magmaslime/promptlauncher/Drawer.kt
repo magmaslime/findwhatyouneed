@@ -244,7 +244,7 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
         typeface = Face.regular
         setTextColor(Color.WHITE)
         setHintTextColor(0x99FFFFFF.toInt())
-        background = context.frosted(25 * unit).apply { colors = intArrayOf(0x33FFFFFF, 0x24FFFFFF) }
+        background = context.frosted(25 * unit, smoky = false).apply { colors = intArrayOf(0x33FFFFFF, 0x24FFFFFF) }
         setPadding(dp(16), 0, dp(18), 0)
         gravity = Gravity.CENTER_VERTICAL
         textSize = 16.5f
