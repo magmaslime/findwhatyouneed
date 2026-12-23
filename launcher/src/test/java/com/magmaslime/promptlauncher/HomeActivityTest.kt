@@ -1,0 +1,1284 @@
+package com.magmaslime.promptlauncher
+
+import android.app.AlertDialog
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.LauncherActivityInfo
+import android.content.pm.LauncherApps
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.os.BatteryManager
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.TextView
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowAlertDialog
+import java.io.File
+
+/** Stand-in for an installed app. */
+@Implements(LauncherActivityInfo::class)
+class FakeInfo {
+    lateinit var name: String
+
+    @Implementation fun getComponentName() = ComponentName(if ('.' in name) name else "app.${name.lowercase()}", "app.Main")
+    @Implementation fun getLabel(): CharSequence = name
+    @Implementation fun getBadgedIcon(density: Int): android.graphics.drawable.Drawable {
+        val hue = (name.hashCode() and 0xffff) % 360f
+        val dot = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+        return AdaptiveIconDrawable(
+            ColorDrawable(Color.HSVToColor(floatArrayOf(hue, 0.7f, 0.8f))),
+            android.graphics.drawable.InsetDrawable(dot, 0.36f),
+        )
+    }
+}
+
+/** Runs the real activity. Set SCREENSHOTS=<folder> to keep pictures of each screen. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h870dp-xxhdpi", shadows = [FakeInfo::class])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class HomeActivityTest {
+    private val names = listOf("Phone", "Chat", "Browser", "Camera", "Maps", "Music", "Mail", "Notes", "Chess", "Racer", "Clock", "Photos")
+    private lateinit var controller: ActivityController<HomeActivity>
+    private lateinit var home: HomeActivity
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+
+    @Before fun start() {
+        val service = shadowOf(app.getSystemService(LauncherApps::class.java))
+        for (n in names) {
+            val info = Shadow.newInstanceOf(LauncherActivityInfo::class.java)
+            Shadow.extract<FakeInfo>(info).name = n
+            service.addActivity(Process.myUserHandle(), info)
+        }
+        @Suppress("DEPRECATION")
+        app.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).putExtra(BatteryManager.EXTRA_LEVEL, 80).putExtra(BatteryManager.EXTRA_SCALE, 100),
+        )
+        // Most tests move things about on a page full of apps.
+        store().save(Preset.build(names.associateBy { "app.${it.lowercase()}" }.toSortedMap(), emptyList()), null)
+        store().preset = Preset.VERSION
+        store().upgraded = true
+        store().design = 99
+        launch()
+    }
+
+    private fun launch() {
+        // Never the real service from a test.
+        Weather.places = "http://127.0.0.1:1"
+        Weather.forecast = Weather.places
+        controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
+        home = controller.get()
+        settle()
+    }
+
+    @After fun stop() {
+        controller.destroy()
+    }
+
+    private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+
+    private val window: View get() = home.window.decorView
+
+    private var backdrop: Int? = null
+
+    private fun shot(name: String) {
+        val folder = System.getenv("SCREENSHOTS") ?: return
+        val b = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(backdrop ?: if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFC0C0C0.toInt()) // stands in for the wallpaper
+        window.draw(c)
+        (withShadows() ?: b).let { p -> File(folder, "$name.png").outputStream().use { p.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+    }
+
+    /** Draws the way a phone does, on the graphics chip's path, which is the only one that has shadows. Null if this computer can't. */
+    private fun withShadows(): Bitmap? = try {
+        val w = window.width
+        val h = window.height
+        val node = android.graphics.RenderNode("shot").apply { setPosition(0, 0, w, h) }
+        val c = node.beginRecording()
+        c.drawColor(backdrop ?: if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFBFBFBF.toInt())
+        c.enableZ()
+        window.draw(c)
+        c.disableZ()
+        node.endRecording()
+        val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 1)
+        val r = android.graphics.HardwareRenderer()
+        r.setSurface(reader.surface)
+        r.setLightSourceGeometry(w / 2f, 0f, 1800f, 2400f)
+        r.setLightSourceAlpha(0.039f, 0.19f)
+        r.setContentRoot(node)
+        r.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+        val image = reader.acquireNextImage()
+        val plane = image.planes[0]
+        val b = Bitmap.createBitmap(plane.rowStride / plane.pixelStride, h, Bitmap.Config.ARGB_8888)
+        b.copyPixelsFromBuffer(plane.buffer)
+        r.destroy()
+        Bitmap.createBitmap(b, 0, 0, w, h)
+    } catch (e: Throwable) {
+        System.getenv("SCREENSHOTS")?.let { File(it, "no-shadows.txt").writeText(e.stackTraceToString()) }
+        null
+    }
+
+    private fun touch(x1: Float, y1: Float, x2: Float = x1, y2: Float = y1, hold: Long = 0) {
+        val t = SystemClock.uptimeMillis()
+        fun send(action: Int, x: Float, y: Float) {
+            val e = MotionEvent.obtain(t, SystemClock.uptimeMillis(), action, x, y, 0)
+            window.dispatchTouchEvent(e)
+            e.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN, x1, y1)
+        if (hold > 0) shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(hold))
+        if (x1 != x2 || y1 != y2) for (i in 1..8) {
+            send(MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * i / 8, y1 + (y2 - y1) * i / 8)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(10))
+        }
+        send(MotionEvent.ACTION_UP, x2, y2)
+        settle()
+    }
+
+    private fun find(v: View = window, test: (View) -> Boolean): View? {
+        if (v.visibility != View.VISIBLE) return null
+        if (test(v)) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i), test)?.let { return it }
+        return null
+    }
+
+    private fun described(s: String) = find { it.contentDescription == s }
+    private fun text(s: String) = find { it is TextView && it.text.toString() == s }
+    private fun centre(v: View): Pair<Float, Float> {
+        val p = IntArray(2)
+        v.getLocationInWindow(p)
+        return p[0] + v.width / 2f to p[1] + v.height / 2f
+    }
+
+    private fun saved() = Store(app).layout()!!
+
+    private fun use(json: String) {
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", json))
+        more("Paste a Layout")
+        press("Done")
+    }
+
+    private fun press(name: String) {
+        val v = described(name) ?: text(name)
+        assertNotNull("nothing called $name", v)
+        val (x, y) = centre(v!!)
+        touch(x, y)
+        settle()
+    }
+
+    /** Holds an empty spot, which starts editing. */
+    private fun edit() {
+        val v = find { it is PageView } as PageView
+        val gap = (0 until v.page.rows).flatMap { y -> (0 until v.page.cols).map { x -> x to y } }.last { (x, y) -> v.page.fits(Item("app", x, y, 1, 1)) }
+        val (x, y) = cell(gap.first, gap.second)
+        touch(x, y, hold = 700)
+        assertNotNull("holding empty space did not start editing", text("Done"))
+    }
+
+    private fun more(entry: String) {
+        edit()
+        press("More")
+        press(entry)
+    }
+
+    /** Puts a finger on one thing, optionally waits, then goes through [stops] and lets go. */
+    private fun drag(from: Pair<Float, Float>, vararg stops: Pair<Float, Float>, hold: Long = 0, rest: Long = 40, before: () -> Unit = {}) {
+        val t = SystemClock.uptimeMillis()
+        fun wait(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+        fun send(a: Int, p: Pair<Float, Float>) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, p.first, p.second, 0))
+        send(MotionEvent.ACTION_DOWN, from)
+        wait(maxOf(hold, 150))
+        var at = from
+        for (s in stops) {
+            for (i in 1..6) {
+                send(MotionEvent.ACTION_MOVE, at.first + (s.first - at.first) * i / 6 to at.second + (s.second - at.second) * i / 6)
+                wait(12)
+            }
+            at = s
+            wait(rest)
+        }
+        before()
+        send(MotionEvent.ACTION_UP, at)
+        settle()
+    }
+
+    private fun icon(name: String) = centre((described(name)!!.tag as View))
+
+    private val night = """```json
+{"theme":{"background":"#FF0B1020","background2":"#FF2A1240","text":"#E8E6FF","accent":"#FF8A65","font":"light","iconShape":"circle","iconSize":1.0,"labels":true},
+"pages":[{"cols":4,"rows":9,"items":[
+{"type":"text","text":"Good evening","x":0,"y":0,"w":4,"h":1,"align":"left","color":"#FF8A65"},
+{"type":"folder","text":"Games","apps":["app.chess","app.racer"],"x":0,"y":1,"w":1,"h":1},
+{"type":"app","app":"app.music","x":1,"y":1,"w":1,"h":1},
+{"type":"list","apps":["app.mail","app.notes","app.maps"],"show":"both","align":"left","x":0,"y":2,"w":2,"h":3,"bg":"#22FFFFFF"},
+{"type":"app","app":"app.camera","x":2,"y":1,"w":2,"h":2},
+{"type":"battery","x":2,"y":3,"w":2,"h":1},
+{"type":"search","x":0,"y":5,"w":4,"h":1,"bg":"#33FFFFFF","radius":30},
+{"type":"clock","format":"HH:mm","x":0,"y":6,"w":4,"h":2}]},
+{"cols":2,"rows":4,"items":[{"type":"app","app":"app.photos","x":0,"y":0,"w":2,"h":2}]}],
+"dock":["app.phone","app.chat","app.browser"],"gestures":{"swipeUp":"drawer","swipeDown":"ask","doubleTap":"app:app.notes"}}
+```"""
+
+    @Test fun firstScreen() {
+        shot("1-first")
+        assertNotNull(described("Chess"))
+        for (shape in Layout.SHAPES) {
+            val apps = Apps(app).apply { reload() }
+            val icon = apps.icon(apps["app.chess"]!!, shape)
+            assertTrue("$shape icon is blank", Color.alpha(icon.getPixel(icon.width / 2, icon.height / 4)) == 255)
+        }
+        val (x, y) = centre(described("Chess")!!)
+        touch(x, y) // opening an app must not crash or change anything
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    }
+
+    @Test fun drawerSearch() {
+        val x = window.width / 2f
+        touch(x, window.height * 0.7f, x, window.height * 0.3f)
+        val field = find { it is EditText } as EditText?
+        assertNotNull("swipe up opened no drawer", field)
+        shot("2-drawer")
+        field!!.setText("ch")
+        settle()
+        assertEquals("ch", field.text.toString())
+        shot("2-search")
+        // Back leaves the search first, then the drawer.
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        assertEquals("", (find { it is EditText } as EditText).text.toString())
+        assertNotNull(find { it is Leaves })
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        assertNull(find { it is EditText })
+    }
+
+    @Test fun pasteSwipeUndoAndRestart() {
+        val before = saved()
+        use(night)
+        shot("3-night")
+        assertNotNull(text("80%"))
+        assertEquals(2, saved().pages.size)
+        assertNotNull(described("Games"))
+
+        touch(window.width * 0.8f, window.height / 2f, window.width * 0.2f, window.height / 2f)
+        assertNotNull("swipe did not turn the page", described("Photos"))
+        shot("4-page2")
+
+        controller.destroy()
+        launch()
+        assertNotNull("layout lost after restart", described("Games"))
+
+        edit()
+        press("Undo")
+        assertEquals(before, saved())
+    }
+
+    private fun cell(x: Int, y: Int): Pair<Float, Float> {
+        val v = find { it is PageView } as PageView
+        val p = IntArray(2).also { v.getLocationInWindow(it) }
+        return p[0] + v.width * (x + .5f) / v.page.cols to p[1] + v.height * (y + .5f) / v.page.rows
+    }
+
+    private fun items(page: Int = 0) = saved().pages[page].items
+
+    @Test fun moveWhileEditing() {
+        edit()
+        shot("5-edit")
+        drag(icon("Chess"), cell(3, 5)) { shot("5-edit-drag") }
+        val now = items().first { it.app == "app.chess" }
+        assertEquals(3 to 5, now.x to now.y)
+        press("Undo")
+        assertEquals(3 to 2, items().first { it.app == "app.chess" }.let { it.x to it.y })
+        press("Done")
+        assertNull(text("Done"))
+    }
+
+    @Test fun holdShowsMenuAndMovingOnPicksUp() {
+        val (x, y) = icon("Chess")
+        touch(x, y, hold = 700)
+        shot("5-menu")
+        assertNotNull(described("Remove from Home Screen"))
+        assertNull("menu should not start editing", text("Done"))
+        touch(window.width * 0.1f, window.height * 0.9f) // outside closes it
+        assertNull(described("Remove from Home Screen"))
+
+        drag(icon("Chess"), cell(0, 5), hold = 700)
+        assertEquals(0 to 5, items().first { it.app == "app.chess" }.let { it.x to it.y })
+        assertNull(described("Remove from Home Screen"))
+        assertNotNull(text("Done"))
+    }
+
+    @Test fun droppingOnAnAppMakesAFolder() {
+        edit()
+        val chess = icon("Chess")
+        drag(chess, icon("Camera")) { shot("5-onto") }
+        val folder = items().single { it.type == "folder" }
+        assertEquals(listOf("app.camera", "app.chess"), folder.apps)
+
+        // Another one in, then rename it.
+        drag(icon("Mail"), icon(folder.text!!))
+        assertEquals(3, items().single { it.type == "folder" }.apps.size)
+        press(folder.text!!)
+        val name = find { it is EditText } as EditText
+        name.setText("Stuff")
+        shot("5-folder")
+
+        // Out again.
+        val inside = find { it is FolderGrid }!!
+        val mail = find(inside) { it.contentDescription == "Mail" }!!
+        drag(centre(mail.tag as View), window.width / 2f to window.height * 0.12f, cell(0, 5), hold = 700, rest = 700)
+        val after = items().single { it.type == "folder" }
+        assertEquals("Stuff", after.text)
+        assertEquals(listOf("app.camera", "app.chess"), after.apps)
+        assertEquals(0 to 5, items().first { it.app == "app.mail" }.let { it.x to it.y })
+    }
+
+    @Test fun foldersCanBeEditedFromInside() {
+        val all = names.map { "app.${it.lowercase()}" }
+        store().save(Layout(Theme(iconShape = "rounded"), listOf(Page(4, 6, listOf(Item("folder", 0, 0, 1, 1, text = "Big", apps = all.drop(1)), Item("app", 1, 0, 1, 1, app = all[0])))), emptyList(), emptyMap()), null)
+        controller.destroy()
+        launch()
+        fun inside() = items().single { it.type == "folder" }.apps
+        fun grid() = find { it is FolderGrid } as FolderGrid
+        fun app(name: String) = centre(find(grid()) { it.contentDescription == name }!!.tag as View)
+        press("Big")
+
+        // Held between apps, the folder starts to wiggle and stays open.
+        val o = IntArray(2).also { grid().getLocationInWindow(it) }
+        touch(o[0] + grid().width * 0.9f, o[1] + grid().height * 0.9f, hold = 700)
+        settle()
+        shot("13-folder-edit")
+        assertNotNull(described("Finish folder"))
+
+        // Dragging reorders.
+        val (x, y) = app("Chat")
+        drag(x to y, app("Maps"), hold = 700, rest = 300) { shot("13-folder-drag") }
+        assertEquals(listOf("app.browser", "app.camera", "app.maps", "app.chat"), inside().take(4))
+        assertEquals(11, inside().size)
+
+        // The minus takes an app out; the plus puts one in.
+        val f = find(grid()) { it.contentDescription == "Camera" }!!.parent as android.widget.FrameLayout
+        val (bx, by) = f.badgeCentre()!!
+        touch(bx, by)
+        assertTrue("app.camera" !in inside())
+        press("Undo in folder")
+        assertTrue("app.camera" in inside())
+        press("Add to folder")
+        val list = find { it is TickList } as TickList
+        list.setSelection(list.count - 1)
+        settle()
+        press("Phone, off")
+        press("Save")
+        assertEquals("app.phone", inside().last())
+        assertTrue(items().none { it.app == "app.phone" })
+        press("Finish folder")
+        assertNull(described("Finish folder"))
+        assertNotNull("the folder should stay open", find { it is FolderGrid })
+        assertEquals(setOf("app.phone") + all, inside().toSet())
+
+        // From an app's menu too.
+        val (cx, cy) = app("Chess")
+        touch(cx, cy, hold = 700)
+        press("Edit Folder")
+        assertNotNull(described("Finish folder"))
+    }
+
+    @Test fun newWidgetsStacksAndBigFolders() {
+        val all = names.map { "app.${it.lowercase()}" }
+        val start = Layout(
+            Theme(iconShape = "rounded", labels = false),
+            listOf(Page(4, 6, listOf(Item("stack", 0, 0, 2, 2, cards = listOf("weather", "calendar")), Item("rings", 2, 0, 2, 2), Item("folder", 0, 2, 1, 1, text = "Big", apps = all), Item("countdown", 2, 2, 2, 2), Item("breathe", 2, 4, 2, 2)))),
+            emptyList(), mapOf("swipeUp" to "drawer"),
+        )
+        store().save(start, null)
+        store().design = 1
+        controller.destroy()
+        launch()
+        assertEquals(listOf(1, 2), saved().pages.indices.drop(1))
+        assertEquals("calendar", items(1)[0].type)
+        val stack = find { it is StackView } as StackView
+        val (x, y) = centre(stack)
+        touch(x, y + 60, x, y - 160)
+        assertEquals(1, stack.current)
+        assertNull("the drawer stays shut", described("Suggestions")?.takeIf { it.isShown && find { v -> v is EditText } != null })
+        touch(x, y - 60, x, y + 160)
+        assertEquals(0, stack.current)
+
+        val (fx, fy) = icon("Big")
+        touch(fx, fy, hold = 700)
+        press("Big Folder")
+        assertEquals(2, items().single { it.type == "folder" }.w)
+        shot("14-stack")
+        press("Camera")
+        assertEquals("app.camera", store().opens().last().app)
+
+        touch(window.width * 0.9f, fy, window.width * 0.1f, fy)
+        shot("14-today")
+        press("Calendar")
+        assertNotNull(shadowOf(home).lastRequestedPermission)
+    }
+
+    @Test fun wallpaperFitsTheGap() {
+        relaunchCalm()
+        store().save(saved().let { l -> l.copy(theme = l.theme.copy(text = "#1C1C1E"), pages = l.pages.map { p -> p.copy(items = p.items.filter { it.type != "suggestions" }) }) }, null)
+        controller.destroy()
+        launch()
+        // Whatever the picture's size and wherever the cats are in it.
+        val b = Bitmap.createBitmap(900, 2400, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(0xFFBFBFBF.toInt())
+        val black = android.graphics.Paint().apply { color = Color.BLACK }
+        for ((x, y) in listOf(180f to 1250f, 700f to 1200f, 440f to 1600f, 150f to 1950f, 740f to 2050f)) {
+            c.drawCircle(x, y, 90f, black)
+            c.drawRect(x - 70, y, x + 70, y + 220, black)
+        }
+        val real = System.getenv("LAYOUT")?.let { File(it, "wall.png") }?.takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+        for ((name, picture) in listOfNotNull("made" to b, real?.let { "real" to it })) {
+            org.robolectric.shadows.ShadowToast.reset()
+            val dialog = home.fit(picture)
+            settle()
+            val gap = home.gap()
+            val decor = dialog.window!!.decorView
+            System.getenv("SCREENSHOTS")?.let { f ->
+                val s = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
+                decor.draw(Canvas(s))
+                File(f, "16-fit-$name.png").outputStream().use { s.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            val out = dialog.view.result()
+            val box = Fit.find(out).box!!
+            assertEquals(0xFFBFBFBF.toInt(), out.getPixel(3, 3))
+            assertTrue("$box in $gap", box.top >= gap.top - 12 && box.bottom <= gap.bottom + 12 && box.left >= gap.left - 12 && box.right <= gap.right + 12)
+            assertTrue("fills it one way", box.width() > gap.width() * 0.93 || box.height() > gap.height() * 0.93)
+            val button = find(decor) { it is TextView && it.text == "Set Wallpaper" }!!
+            button.performClick()
+            repeat(100) { if (org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == null) { Thread.sleep(50); settle() } }
+            assertEquals("Wallpaper set", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+            val file = android.app.WallpaperManager.getInstance(app).getWallpaperFile(android.app.WallpaperManager.FLAG_SYSTEM)!!
+            val set = android.graphics.BitmapFactory.decodeFileDescriptor(file.fileDescriptor)
+            assertEquals(window.width to window.height, set.width to set.height)
+        }
+        // No plain background: covers the screen instead.
+        val busy = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
+        for (x in 0 until 300) for (y in 0 until 300) busy.setPixel(x, y, Color.rgb(x * 255 / 300, y * 255 / 300, (x * y) % 255))
+        assertNull(Fit.find(busy).box)
+        home.fit(busy).dismiss()
+    }
+
+    @Test fun focusHasItsOwnScreen() {
+        relaunchCalm()
+        val everyday = saved()
+        more("Focus")
+        press("Night")
+        settle()
+        assertEquals("night", store().mode)
+        assertTrue(saved().theme.grayscale)
+        assertNotNull(described("Focus: Night"))
+        shot("17-night")
+        // Changes stay with the screen they were made on, and so does undo.
+        val changed = saved().let { it.copy(gestures = it.gestures + ("doubleTap" to "lock")) }
+        store().save(changed, saved())
+        press("Focus: Night")
+        shot("17-focus")
+        press("Everyday")
+        settle()
+        assertEquals(everyday, saved())
+        assertEquals(changed, store().layoutOf("night"))
+        controller.destroy()
+
+        // All day, every day: the clock brings it on, a choice by hand holds, and turning it off ends it.
+        store().plans = store().plans + ("night" to Focus.Plan(true, 0, 0, (1..7).toSet()))
+        launch()
+        assertEquals("night", store().mode)
+        assertEquals(changed, saved())
+        press("Focus: Night")
+        press("Everyday")
+        controller.destroy()
+        launch()
+        assertEquals("", store().mode)
+        store().plans = store().plans + ("night" to Focus.Plan(false, 0, 0, (1..7).toSet()))
+        store().switchTo("night") { error("already there") }
+        controller.destroy()
+        launch()
+        assertEquals("", store().mode)
+        assertEquals(everyday, saved())
+    }
+
+    @Test fun backupComesBack() {
+        val widget = Item("widget", 0, 0, 1, 1, widget = 7)
+        val mine = saved().let { l -> l.copy(pages = l.pages + Page(4, 6, listOf(widget, Item("text", 0, 1, 4, 1, text = "日本 “hi”")))) }
+        store().save(mine, null)
+        store().hidden = setOf("app.chess")
+        store().apiKeyForTest("sk-secret")
+        controller.destroy()
+        launch()
+        val file = File.createTempFile("backup", ".json")
+        val uri = android.net.Uri.fromFile(file)
+        shadowOf(app.contentResolver).registerOutputStreamSupplier(uri) { file.outputStream() }
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { file.inputStream() }
+        fun answer(row: String) {
+            more("Settings")
+            tap(row)
+            val asked = shadowOf(home).nextStartedActivityForResult
+            shadowOf(home).receiveResult(asked.intent, android.app.Activity.RESULT_OK, Intent().setData(uri))
+            repeat(20) { Thread.sleep(20); settle() }
+        }
+        answer("Back up")
+        assertTrue(file.length() > 100)
+        assertTrue("secret" !in file.readText())
+
+        controller.destroy()
+        app.getSharedPreferences("launcher", 0).edit().clear().commit()
+        store().save(Preset.build(names.associateBy { "app.${it.lowercase()}" }.toSortedMap(), emptyList()).copy(dock = listOf("app.maps")), null)
+        store().preset = Preset.VERSION
+        store().design = 99
+        launch()
+        answer("Restore a backup")
+        val dialog = ShadowAlertDialog.getLatestDialog() as AlertDialog
+        // A widget number from before can't be trusted.
+        assertTrue(shadowOf(dialog).message.toString().contains("1 apps or widgets"))
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        settle()
+        assertEquals(mine.copy(pages = mine.pages.map { p -> p.copy(items = p.items - widget) }), saved())
+        assertEquals(setOf("app.chess"), store().hidden)
+        // Undo goes back to before.
+        assertEquals(listOf("app.maps"), store().undo()!!.dock)
+
+        file.writeText("{\"hello\":1}")
+        assertNull(Backup.read(file.readText(), emptySet()) { null })
+    }
+
+    private fun Store.apiKeyForTest(k: String) = app.getSharedPreferences("launcher", 0).edit().putString("key", k).commit()
+
+    /** Presses a row that may be scrolled out of sight. */
+    private fun tap(row: String) {
+        described(row)!!.performClick()
+        settle()
+    }
+
+    @Test fun smoothnessCheckMeasures() {
+        relaunchCalm()
+        more("Settings")
+        // The meter asks for every frame, so frames must take time here as they do on a phone.
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
+        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
+        tap("Smoothness check")
+        val meter = find { it is Meter } as Meter
+        fun run(ms: Int, step: Long) = repeat(ms / step.toInt()) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(step)) }
+        run(8000, 16)
+        // Frames came every 16 ms, and it has to say so.
+        assertTrue("${meter.report?.fps}", meter.report!!.fps in 58..64)
+        assertEquals("Smooth", meter.report!!.verdict)
+        assertNotNull(text(meter.report!!.verdict))
+        shot("18-smooth")
+        press("Close")
+        assertNull(find { it is Meter })
+    }
+
+    /** Answers like the phone's calendar storage. */
+    class FakeCalendar : android.content.ContentProvider() {
+        override fun onCreate() = true
+        override fun query(u: android.net.Uri, what: Array<String>?, s: String?, a: Array<String>?, o: String?): android.database.Cursor {
+            val c = android.database.MatrixCursor(what)
+            val zone = java.time.ZoneId.systemDefault()
+            val today = java.time.LocalDate.now()
+            fun add(title: String, place: String?, day: Long, from: Int, to: Int, colour: Int) {
+                fun ms(h: Int) = today.plusDays(day).atTime(h, 30).atZone(zone).toInstant().toEpochMilli()
+                c.addRow(arrayOf(title, place, ms(from), ms(to), 0, colour))
+            }
+            val utc = today.plusDays(2).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+            add("Design review with everybody", "Shibuya", 0, 22, 23, 0x0A84FF)
+            add("Dentist", null, 1, 10, 11, 0x30D158)
+            add("Gym", "Ebisu", 1, 18, 19, 0xFF9F0A)
+            c.addRow(arrayOf("Christmas", null, utc, utc + 86_400_000, 1, 0xFF453A))
+            return c
+        }
+        override fun getType(u: android.net.Uri) = null
+        override fun insert(u: android.net.Uri, v: android.content.ContentValues?) = null
+        override fun delete(u: android.net.Uri, s: String?, a: Array<String>?) = 0
+        override fun update(u: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
+    }
+
+    private fun calendarScreens(name: String) {
+        shadowOf(app).grantPermissions(android.Manifest.permission.READ_CALENDAR)
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("com.android.calendar", FakeCalendar())
+        weather("Tokyo", 1)
+        val first = Layout(Theme(iconShape = "rounded", labels = false, text = "#FFFFFF"), listOf(Page(4, 6, listOf(Item("weather", 0, 0, 2, 2), Item("calendar", 2, 0, 2, 2), Item("calendar", 0, 2, 4, 4))), Page(4, 6, listOf(Item("calendar", 0, 0, 4, 2), Item("screentime", 0, 2, 2, 2), Item("countdown", 2, 2, 2, 2), Item("controls", 0, 4, 4, 1)))), listOf("app.phone"), emptyMap())
+        store().save(first, null)
+        controller.destroy()
+        launch()
+        fun draw() = window.draw(Canvas(Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)))
+        // Cards ask for events when they are drawn.
+        repeat(50) { if (Agenda.events.isEmpty()) { draw(); Thread.sleep(20); settle() } }
+        draw()
+        assertEquals(4, Agenda.events.size)
+        assertTrue(described("Calendar")!!.let { v -> find(v) { it is CalendarTile }!!.contentDescription.contains("Design review") })
+        shot("$name-sizes")
+        goRight()
+        settle()
+        shot("$name-today")
+    }
+
+    @Test fun calendarShowsEvents() = calendarScreens("15-day")
+
+    @Test @Config(qualifiers = "+night") fun calendarAtNight() = calendarScreens("15-night")
+
+    private fun goLeft() = touch(window.width * 0.1f, window.height * 0.5f, window.width * 0.9f, window.height * 0.5f)
+
+    @Test fun drawerHasKindsAndSums() {
+        touch(window.width / 2f, window.height * 0.7f, window.width / 2f, window.height * 0.2f)
+        press("Games")
+        shot("14-games")
+        val field = find { it is EditText } as EditText
+        field.setText("12*12")
+        settle()
+        shot("14-sum")
+        val (x, y) = centre(text("144")!!)
+        touch(x, y)
+        assertEquals("144", app.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text)
+    }
+
+    @Test fun drawerSwipesSidewaysAndTheBoxIsLow() {
+        val y = window.height * 0.4f
+        val w = window.width.toFloat()
+        touch(w / 2, window.height * 0.7f, w / 2, window.height * 0.3f)
+        val d = find { it is Drawer } as Drawer
+        assertTrue(centre(d.field).second > window.height * 0.85f)
+        assertEquals("home is still drawn behind the drawer", View.INVISIBLE, (d.parent as ViewGroup).getChildAt(0).visibility)
+        assertEquals(0, d.leaves.current)
+        touch(w * 0.9f, y, w * 0.2f, y)
+        assertEquals(1, d.leaves.current)
+        shot("14-second")
+        touch(w * 0.9f, y, w * 0.2f, y)
+        assertEquals(2, d.leaves.current)
+        touch(w * 0.1f, y, w * 0.8f, y)
+        assertEquals(1, d.leaves.current)
+        touch(w * 0.1f, y, w * 0.8f, y)
+        assertNotNull(find { it is Drawer })
+        // Past the first page is home.
+        touch(w * 0.1f, y, w * 0.9f, y)
+        assertNull(find { it is Drawer })
+        assertNotNull(described("Chess"))
+    }
+
+    /** One person, found by any part of the name. */
+    class FakeContacts : android.content.ContentProvider() {
+        override fun onCreate() = true
+        override fun query(u: android.net.Uri, what: Array<String>?, s: String?, a: Array<String>?, o: String?) = android.database.MatrixCursor(what).also {
+            if ("mum tanaka".contains(u.lastPathSegment!!.lowercase())) it.addRow(arrayOf(7L, "Mum Tanaka", "+81 90 0000 0000", null))
+        }
+        override fun getType(u: android.net.Uri): String? = null
+        override fun insert(u: android.net.Uri, v: android.content.ContentValues?): android.net.Uri? = null
+        override fun delete(u: android.net.Uri, s: String?, a: Array<String>?) = 0
+        override fun update(u: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
+    }
+
+    @Test fun searchFindsPeopleSettingsAndLearns() {
+        shadowOf(app).grantPermissions(android.Manifest.permission.READ_CONTACTS)
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("com.android.contacts", FakeContacts())
+        touch(window.width / 2f, window.height * 0.3f, window.width / 2f, window.height * 0.7f)
+        shot("2-suggestions")
+        val field = find { it is EditText } as EditText
+        fun type(s: String) {
+            field.setText(s)
+            settle()
+        }
+        type("text mum")
+        repeat(50) { if (text("Mum Tanaka") == null) { Thread.sleep(20); settle() } }
+        shot("2-people")
+        press("Mum Tanaka")
+        assertEquals("smsto:%2B81%2090%200000%200000", shadowOf(app).nextStartedActivity.dataString)
+        type("bright")
+        shot("2-settings")
+        press("Display")
+        assertEquals("android.settings.DISPLAY_SETTINGS", shadowOf(app).nextStartedActivity.action)
+        type("5 km")
+        assertNotNull(text("3.107 mi"))
+        shot("2-units")
+        type("c")
+        shot("2-many")
+        val row = find { it.contentDescription == "Clock" && it.parent.parent is android.widget.LinearLayout }!!
+        val (x, y) = centre(row)
+        touch(x, y)
+        assertEquals("app.clock", store().picks["c"])
+        assertEquals("app.clock", Search.rank("c", names.map { Search.Entry("app.${it.lowercase()}", it) }, emptyMap(), store().picks).first())
+    }
+
+    @Test fun powerUseIsShown() {
+        more("Settings")
+        tap("Power use")
+        assertNotNull(text("Processor time"))
+        shot("18-power")
+    }
+
+    @Test fun fastScreenOnlyAroundTouches() {
+        relaunchCalm()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(10))
+        assertEquals("the fast screen was not let go", 0f, home.window.attributes.preferredRefreshRate, 0f)
+        touch(window.width * 0.5f, window.height * 0.5f, window.width * 0.45f, window.height * 0.5f)
+        assertTrue("a touch did not ask for the fast screen", home.window.attributes.preferredRefreshRate > 0f)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(10))
+        assertEquals(0f, home.window.attributes.preferredRefreshRate, 0f)
+    }
+
+    @Test fun pictureComesToLife() {
+        relaunchCalm()
+        more("Live Wallpaper")
+        assertEquals("android.provider.action.PICK_IMAGES", shadowOf(home).nextStartedActivityForResult.intent.action)
+        Live.file(app).delete()
+        while (shadowOf(app).nextStartedActivity != null) Unit // the picker was looked at above
+        val dialog = home.fit(Cats.drawing(1080, 1920), live = true)
+        settle()
+        val button = find(dialog.window!!.decorView) { it is TextView && it.text.toString() == "Bring to Life" }!!
+        button.performClick()
+        var sent: Intent? = null
+        repeat(300) { if (sent == null) { Thread.sleep(20); settle(); sent = shadowOf(app).nextStartedActivity } }
+        assertEquals("android.service.wallpaper.CHANGE_LIVE_WALLPAPER", sent!!.action)
+        @Suppress("DEPRECATION")
+        assertEquals(ComponentName(app, Live::class.java), sent!!.getParcelableExtra("android.service.wallpaper.extra.LIVE_WALLPAPER_COMPONENT"))
+        val kept = android.graphics.BitmapFactory.decodeFile(Live.file(app).path)
+        assertEquals(window.width, kept.width)
+        assertEquals(3, Cats(kept, Fit.find(kept).color).cats.size)
+    }
+
+    @Test @Config(qualifiers = "+night") fun textTurnsDarkOnAWhiteLiveWallpaper() {
+        val white = Bitmap.createBitmap(1080, 2340, Bitmap.Config.ARGB_8888).also { Canvas(it).apply { drawColor(Color.WHITE); drawRect(300f, 900f, 700f, 1500f, android.graphics.Paint()) } }
+        Live.use(app, white)
+        assertEquals(Color.WHITE, Live.back(app))
+        val name = ComponentName(app, Live::class.java)
+        shadowOf(app).grantPermissions("android.permission.SET_WALLPAPER_COMPONENT")
+        val manager = app.getSystemService(android.app.WallpaperManager::class.java)
+        manager.javaClass.getMethod("setWallpaperComponent", ComponentName::class.java).invoke(manager, name)
+        assertTrue("not seen as on", Live.on(app))
+        for (ink in listOf("auto", "#FFFFFF")) {
+            store().save(Layout(Theme(background = "#00000000", text = ink, iconShape = "rounded"), listOf(Page(4, 6, listOf(Item("hero", 0, 0, 4, 2), Item("folder", 0, 3, 2, 2, text = "Games", apps = listOf("app.chess", "app.racer")), Item("app", 0, 5, 1, 1, app = "app.chess")))), listOf("app.phone", "app.chat"), emptyMap()), null)
+            controller.destroy()
+            launch()
+            val label = find { it is TextView && it.text.toString() == "Search" } as TextView
+            assertTrue("$ink gives light text on white", Color.luminance(label.currentTextColor) < 0.2f)
+            backdrop = Color.WHITE
+            shot("22-white-${ink.trim('#')}")
+            backdrop = null
+        }
+    }
+
+    /** PayPay wouldn't run while this app had an accessibility service. */
+    @Test fun noAccessibilityService() {
+        val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_SERVICES or android.content.pm.PackageManager.GET_PERMISSIONS)
+        assertTrue(info.services!!.none { it.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE" })
+        assertFalse("android.permission.SYSTEM_ALERT_WINDOW" in info.requestedPermissions!!)
+    }
+
+    private fun doubleTap() {
+        val x = window.width / 2f
+        val y = window.height * 0.6f
+        fun send(a: Int) = window.dispatchTouchEvent(MotionEvent.obtain(SystemClock.uptimeMillis(), SystemClock.uptimeMillis(), a, x, y, 0))
+        repeat(2) {
+            send(MotionEvent.ACTION_DOWN)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(30))
+            send(MotionEvent.ACTION_UP)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(70))
+        }
+        settle()
+    }
+
+    private fun lockScreen() {
+        store().save(Layout(Theme(), listOf(Page(4, 6, listOf(Item("app", 0, 0, 1, 1, app = "app.chess")))), emptyList(), mapOf("doubleTap" to "lock")), null)
+        controller.destroy()
+        launch()
+        while (shadowOf(app).nextStartedActivity != null) Unit
+        doubleTap()
+    }
+
+    private fun pressInDialog(which: Int) {
+        ShadowAlertDialog.getLatestAlertDialog().getButton(which).performClick()
+        settle()
+    }
+
+    @Test fun doubleTapLocksAtOnce() {
+        val manager = app.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+        val admin = ComponentName(app, LockAdmin::class.java)
+        lockScreen()
+        pressInDialog(AlertDialog.BUTTON_NEUTRAL)
+        assertEquals("android.app.action.ADD_DEVICE_ADMIN", shadowOf(app).nextStartedActivity.action)
+        assertFalse(Lock.ready(app))
+        shadowOf(manager).setActiveAdmin(admin)
+        assertTrue(Lock.ready(app))
+        ShadowAlertDialog.reset()
+        doubleTap()
+        assertNull("asked again", ShadowAlertDialog.getLatestAlertDialog())
+        assertNull("went black instead", shadowOf(app).nextStartedActivity)
+        Lock.choose(app, "")
+        assertFalse(manager.isAdminActive(admin))
+    }
+
+    @Test fun doubleTapGoesBlackAndPutsTheTimeoutBack() {
+        val key = android.provider.Settings.System.SCREEN_OFF_TIMEOUT
+        fun timeout() = android.provider.Settings.System.getInt(app.contentResolver, key)
+        fun allowed(yes: Boolean) = shadowOf(app.getSystemService(android.app.AppOpsManager::class.java))
+            .setMode("android:write_settings", Process.myUid(), app.packageName, if (yes) android.app.AppOpsManager.MODE_ALLOWED else android.app.AppOpsManager.MODE_ERRORED)
+        android.provider.Settings.System.putInt(app.contentResolver, key, 120_000)
+        allowed(false)
+        lockScreen()
+        pressInDialog(AlertDialog.BUTTON_POSITIVE)
+        assertEquals("android.settings.action.MANAGE_WRITE_SETTINGS", shadowOf(app).nextStartedActivity.action)
+        allowed(true)
+        doubleTap()
+        assertEquals(DarkActivity::class.java.name, shadowOf(app).nextStartedActivity.component!!.className)
+        val dark = Robolectric.buildActivity(DarkActivity::class.java).setup()
+        assertEquals(10_000, timeout())
+        dark.pause().stop()
+        assertEquals(120_000, timeout())
+        assertTrue(dark.get().isFinishing)
+        // Killed while black: coming home puts it back.
+        Robolectric.buildActivity(DarkActivity::class.java).setup()
+        assertEquals(10_000, timeout())
+        controller.pause().stop().start().resume()
+        assertEquals(120_000, timeout())
+    }
+
+    @Test fun photosComeFromThePhotoPicker() {
+        Weather.places = "http://127.0.0.1:1"
+        store().save(Layout(Theme(), listOf(Page(4, 6, listOf(Item("photo", 0, 0, 2, 2)))), emptyList(), emptyMap()), null)
+        controller.destroy()
+        launch()
+        press("Photo")
+        assertEquals("android.provider.action.PICK_IMAGES", shadowOf(home).nextStartedActivityForResult.intent.action)
+    }
+
+    @Test fun drawerWithAFullPhone() {
+        val service = shadowOf(app.getSystemService(LauncherApps::class.java))
+        val starts = listOf("Al", "Bo", "Ca", "Do", "Ex", "Fi", "Go", "Ho", "In", "Jo", "Ki", "Li", "Mo", "No", "Op", "Pa", "Qu", "Re", "Sa", "To", "Um", "Vi", "Wa", "Xi", "Yo", "Zu")
+        for (i in 0 until 130) service.addActivity(Process.myUserHandle(), Shadow.newInstanceOf(LauncherActivityInfo::class.java).also { Shadow.extract<FakeInfo>(it).name = starts[i % 26] + "app" + "abcdefg"[i / 26] })
+        controller.destroy()
+        launch()
+        val w = window.width.toFloat()
+        touch(w / 2, window.height * 0.7f, w / 2, window.height * 0.3f)
+        val d = find { it is Drawer } as Drawer
+        fun views(v: View): Int = 1 + if (v is ViewGroup) (0 until v.childCount).sumOf { views(v.getChildAt(it)) } else 0
+        // Only pages next to the one in view exist, so opening stays quick with many apps.
+        assertEquals(2, d.leaves.childCount)
+        shot("10-full")
+        val s = find { it is Scrubber } as Scrubber
+        assertEquals(26, s.letters.size)
+        val p = IntArray(2)
+        s.getLocationInWindow(p)
+        val step = minOf(26 * home.resources.displayMetrics.density, (s.width - 24 * home.resources.displayMetrics.density) / 26)
+        val x = p[0] + (s.width - step * 26) / 2 + step * (s.letters.indexOf("T") + 0.5f)
+        val t = SystemClock.uptimeMillis()
+        window.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, p[1] + s.height / 2f, 0))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200))
+        assertTrue(d.leaves.pages[d.leaves.current].any { it.label.startsWith("T") })
+        shot("10-letters")
+        window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, p[1] + s.height / 2f, 0))
+        settle()
+        assertTrue(views(d) < 900)
+    }
+
+    @Test fun dragToDockAndToANewPage() {
+        edit()
+        val y = window.height - 60f * home.resources.displayMetrics.density
+        drag(icon("Chess"), window.width / 2f to y)
+        assertEquals(listOf("app.chess"), saved().dock)
+        drag(icon("Mail"), window.width - 5f to window.height / 2f, window.width / 2f to window.height / 2f, rest = 800)
+        assertEquals(2, saved().pages.size)
+        assertEquals("app.mail", items(1).single().app)
+        assertTrue(items(0).none { it.app == "app.mail" || it.app == "app.chess" })
+        press("Done")
+        shot("5-dock")
+    }
+
+    @Test fun badgesRemoveAndGalleryAdds() {
+        edit()
+        val frame = described("Chess")!!.parent as android.widget.FrameLayout
+        val (x, y) = frame.badgeCentre()!!
+        touch(x, y)
+        assertTrue(items().none { it.app == "app.chess" })
+        press("Add")
+        shot("5-gallery")
+        press("Add Now playing")
+        assertEquals(1, items().count { it.type == "music" })
+        press("Add")
+        press("Add Apps")
+        shot("5-picker")
+        val list = find { it is TickList } as TickList
+        list.setSelection(list.count - 1)
+        settle()
+        press("Racer, off")
+        list.setSelection(0)
+        settle()
+        press("Mail, on")
+        press("Save")
+        assertTrue(items().none { it.app == "app.mail" })
+        assertEquals(1, items().count { it.app == "app.racer" })
+    }
+
+    private fun store() = Store(app)
+
+    @Test fun suggestsWhatIsOpened() {
+        repeat(3) { store().opened("app.racer") }
+        store().opened("app.photos")
+        controller.pause().stop().start().resume()
+        Thread.sleep(300) // ranking happens on its own thread
+        settle()
+        val row = find { it is Blocks.AppRow } as Blocks.AppRow
+        assertEquals(listOf("app.racer", "app.photos"), row.shown.map { it.first.id }.take(2))
+        Badges.show(mapOf("app.racer" to 3, "app.chess" to 12))
+        settle()
+        shot("10-home")
+
+        // Held, a suggestion has its own menu; dragged, it joins the screen.
+        val (x, y) = centre(row.shown[0].second.anchor)
+        touch(x, y, hold = 700)
+        assertNotNull(described("Don't Suggest"))
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        drag(x to y, cell(0, 4), hold = 700)
+        assertEquals(0, items().first { it.app == "app.racer" }.x)
+    }
+
+    @Test fun settingsChangeTheScreen() {
+        more("Settings")
+        shot("10-settings")
+        press("More Columns")
+        assertEquals(5, saved().pages[0].cols)
+        press("Names under icons")
+        assertEquals(false, saved().theme.labels)
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        shot("10-five-columns")
+    }
+
+    @Test fun lettersJumpAndHiddenAppsStayAway() {
+        store().hidden = setOf("app.chess")
+        val x = window.width / 2f
+        touch(x, window.height * 0.7f, x, window.height * 0.3f)
+        val s = find { it is Scrubber } as Scrubber
+        assertEquals(listOf("B", "C", "M", "N", "P", "R"), s.letters)
+        val grid = find { it is Leaves }!!
+        assertNotNull(find(grid) { it.contentDescription == "Racer" })
+        assertNull(find(grid) { it.contentDescription == "Chess" })
+        shot("10-drawer")
+        val field = find { it is EditText } as EditText
+        field.setText("zzz")
+        settle()
+        assertNotNull(text("Nothing here for “zzz”. Look elsewhere:"))
+        press("Web")
+        assertEquals("zzz", shadowOf(app).nextStartedActivity.getStringExtra("query"))
+    }
+
+    @Test fun widgetsAndShortcutsSurviveAMissingApp() {
+        use("""{"theme":{},"pages":[{"cols":4,"rows":6,"items":[{"type":"widget","widget":7,"x":0,"y":0,"w":4,"h":2},
+            {"type":"shortcut","app":"app.mail","shortcut":"new","text":"New mail","x":0,"y":2,"w":1,"h":1}]}],"dock":[],"gestures":{}}""")
+        assertEquals(7, items()[0].widget)
+        assertEquals("new", items()[1].shortcut)
+        assertEquals(setOf(7), store().widgets())
+        edit()
+        press("Add")
+        press("Add Widgets")
+        assertNotNull(text("No installed app offers a widget."))
+    }
+
+    @Test fun readsIconPacks() {
+        val xml = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
+        xml.setInput("""<resources><iconback img1="b"/><item component="ComponentInfo{a.b/a.b.Main}" drawable="one"/>
+            <item component="ComponentInfo{c.d/.Main}" drawable="two"/><item component=":BROWSER" drawable="x"/></resources>""".reader())
+        assertEquals(mapOf("a.b/a.b.Main" to "one", "c.d/c.d.Main" to "two"), IconPack.read(xml))
+    }
+
+    @Test fun appHistoryIsReadOnceAndThenOnlyWhatIsNew() {
+        val now = System.currentTimeMillis()
+        val stats = shadowOf(app.getSystemService(android.app.usage.UsageStatsManager::class.java))
+        shadowOf(app.getSystemService(android.app.AppOpsManager::class.java)).setMode(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, android.app.AppOpsManager.MODE_ALLOWED)
+        fun opened(id: String, ago: Long) = stats.addEvent(id, now - ago, android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND)
+        opened("app.chess", 90_000)
+        opened("app.maps", 80_000)
+        opened("app.chess", 70_000)
+        val u = Usage(app, store())
+        assertEquals(listOf("app.chess", "app.maps"), u.rank(now - 60_000))
+        opened("app.maps", 50_000)
+        opened("app.mail", 40_000)
+        opened("app.maps", 30_000)
+        val again = u.rank(now)
+        assertEquals(Usage(app, store()).rank(now), again)
+        assertEquals("app.maps", again.first())
+    }
+
+    @Test fun dragFromAllApps() {
+        val to = cell(2, 4)
+        val x = window.width / 2f
+        touch(x, window.height * 0.7f, x, window.height * 0.3f)
+        settle()
+        val grid = find { it is Leaves }!!
+        drag(centre(find(grid) { it.contentDescription == "Racer" }!!.tag as View), to, hold = 700, rest = 600)
+        assertEquals(2, items().first { it.app == "app.racer" }.x)
+        assertNull("the drawer stayed open", find { it is EditText })
+    }
+
+    @Test fun folderZoomsAndCloses() {
+        use(night)
+        val (x, y) = centre(described("Games")!!)
+        touch(x, y)
+        settle()
+        shot("6-folder")
+        assertNotNull("folder did not open", text("Racer"))
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+        assertNull(text("Racer"))
+    }
+
+    @Test fun pageFollowsFingerAndCanBeLetGo() {
+        use(night)
+        val t = SystemClock.uptimeMillis()
+        val w = window.width.toFloat()
+        val y = window.height / 2f
+        fun send(a: Int, x: Float) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, x, y, 0))
+        send(MotionEvent.ACTION_DOWN, w * 0.8f)
+        send(MotionEvent.ACTION_MOVE, w * 0.7f)
+        send(MotionEvent.ACTION_MOVE, w * 0.4f)
+        shot("7-mid-swipe")
+        val first = find { it is PageView } as PageView
+        assertEquals(-0.3f * w, first.translationX, w * 0.02f)
+        // Dragged back and dropped slowly: stays on the first page.
+        for (i in 1..10) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(30))
+            send(MotionEvent.ACTION_MOVE, w * (0.4f + 0.02f * i))
+        }
+        send(MotionEvent.ACTION_UP, w * 0.6f)
+        settle()
+        assertEquals(0f, first.translationX, 1f)
+    }
+
+    @Test fun springSettlesAndKeepsItsPromise() {
+        val seen = mutableListOf<Float>()
+        val s = Spring(0f) { seen += it }
+        var ended = false
+        s.animateTo(1f) { ended = true }
+        settle()
+        settle()
+        assertTrue(ended)
+        assertEquals(1f, s.value, 0f)
+        assertTrue("only ${seen.size} frames", seen.size > 15)
+        assertTrue(seen.all { it in -0.01f..1.02f })
+    }
+
+    @Test fun androidSeesALauncher() {
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val found = app.packageManager.queryIntentActivities(i, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        assertTrue(found.any { it.activityInfo.name == HomeActivity::class.java.name })
+    }
+
+    @Test fun offersToBecomeDefaultAndFallsBackToSettings() {
+        assertNull(text("Set as home screen")) // the only launcher here, so already the default
+        val pm = shadowOf(app.packageManager)
+        app.packageManager.setComponentEnabledSetting(
+            ComponentName(app, HomeActivity::class.java), android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, 0,
+        )
+        val other = ComponentName("other.launcher", "other.Home")
+        pm.addActivityIfNotPresent(other)
+        pm.addIntentFilterForActivity(other, android.content.IntentFilter(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            addCategory(Intent.CATEGORY_DEFAULT)
+        })
+        controller.pause().resume()
+        settle()
+        shot("8-banner")
+        text("Set as home screen")!!.performClick()
+        settle()
+        val asked = shadowOf(home).nextStartedActivityForResult
+        if (asked != null) {
+            // Android says no without showing anything.
+            shadowOf(home).receiveResult(asked.intent, android.app.Activity.RESULT_CANCELED, null)
+        }
+        assertEquals(android.provider.Settings.ACTION_HOME_SETTINGS, shadowOf(home).nextStartedActivity.action)
+    }
+
+    /** Renders the preset for a given set of apps: LAYOUT=<folder with apps.txt, one app id per word>. */
+    @Test fun customLayout() {
+        val folder = File(System.getenv("LAYOUT") ?: return)
+        val service = shadowOf(app.getSystemService(LauncherApps::class.java))
+        val ids = File(folder, "apps.txt").readText().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        for (n in ids) {
+            val info = Shadow.newInstanceOf(LauncherActivityInfo::class.java)
+            Shadow.extract<FakeInfo>(info).name = n
+            service.addActivity(Process.myUserHandle(), info)
+        }
+        controller.destroy()
+        // As the phone was before the update.
+        val old = Preset.build(ids.associateWith { it }, emptyList())
+            .copy(dock = listOf("com.facebook.orca", "io.github.aedev.flow", "jp.naver.line.android", "com.brave.browser", "com.anthropic.claude"))
+        store().save(old, null)
+        store().design = 0
+        shadowOf(app.getSystemService(android.os.BatteryManager::class.java)).setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY, 89)
+        weather("Tokyo", 61)
+        val used = shadowOf(app.getSystemService(android.app.usage.UsageStatsManager::class.java))
+        val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val each = (System.currentTimeMillis() - midnight) / 10
+        listOf("com.brave.browser" to 5, "com.google.android.youtube" to 3, "com.facebook.orca" to 1).fold(midnight) { t, (id, n) ->
+            used.addEvent(id, t, android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND)
+            used.addEvent(id, t + each * n, android.app.usage.UsageEvents.Event.MOVE_TO_BACKGROUND)
+            t + each * n
+        }
+        launch()
+        assertEquals(listOf("com.samsung.android.dialer", "com.facebook.orca", "com.brave.browser"), saved().dock)
+        assertEquals(Edit.apps(old) - Edit.apps(saved()), emptySet<String>())
+        Badges.show(mapOf("com.facebook.orca" to 1, "com.brave.browser" to 2))
+        settle()
+        shot("9-custom")
+        store().save(saved().let { it.copy(theme = it.theme.copy(text = "#1C1C1E")) }, null)
+        controller.destroy()
+        launch()
+        shot("9-custom-dark")
+        goRight()
+        settle()
+        settle()
+        shot("9-custom-2")
+        goRight()
+        shot("9-custom-3") // drawing is what makes it look up the screen time
+        repeat(5) { Thread.sleep(60); settle() }
+        shot("9-custom-3")
+        val everyday = saved()
+        for (m in Focus.MODES) {
+            val names = ids.associateWith { it }
+            store().switchTo(m.id) { Focus.first(m.id, everyday, names, emptyList()) }
+            controller.destroy()
+            launch()
+            shot("9-${m.id}")
+        }
+        store().switchTo("") { everyday }
+        controller.destroy()
+        launch()
+        goRight()
+        settle()
+        val (x, y) = centre(described("Japan")!!)
+        touch(x, y)
+        settle()
+        shot("9-custom-folder")
+    }
+
+    private fun goRight() = touch(window.width * 0.8f, window.height * 0.55f, window.width * 0.2f, window.height * 0.55f)
+
+    private fun weather(city: String, code: Int) = app.getSharedPreferences("launcher", 0).edit().putString("city", city)
+        .putString("weather", """{"city":"$city","current":{"temperature_2m":8.4,"weather_code":$code,"is_day":1},"daily":{"time":["2026-12-22","2026-12-23","2026-12-24","2026-12-25","2026-12-26","2026-12-27"],"weather_code":[$code,0,2,3,61,71],"temperature_2m_max":[11.2,12,10,9,8,5],"temperature_2m_min":[2.6,3,2,1,-1,-10]}}""")
+        .putLong("weatherAt", System.currentTimeMillis()).commit()
+
+    private fun relaunchCalm() {
+        store().save(Preset.calm(store().layout()!!, names.map { "app.${it.lowercase()}" }.toSet(), "app.phone")!!, null)
+        controller.destroy()
+        launch()
+    }
+
+    @Test fun musicShowsUpWhilePlaying() {
+        relaunchCalm()
+        assertNull("nothing playing, so nothing to show", find { it is MusicCard })
+
+        val player = android.media.session.MediaController(app, android.media.session.MediaSession(app, "t").sessionToken)
+        val cover = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888).apply {
+            Canvas(this).drawPaint(android.graphics.Paint().apply {
+                shader = android.graphics.LinearGradient(0f, 0f, 300f, 300f, 0xFFFF2D88.toInt(), 0xFF5A2DFF.toInt(), android.graphics.Shader.TileMode.CLAMP)
+            })
+        }
+        shadowOf(player).apply {
+            setPackageName("app.music")
+            setMetadata(
+                android.media.MediaMetadata.Builder().putString("android.media.metadata.TITLE", "Midnight Walk Through Town").putString("android.media.metadata.ARTIST", "The Black Cats")
+                    .putLong("android.media.metadata.DURATION", 200_000).putBitmap("android.media.metadata.ALBUM_ART", cover).build(),
+            )
+            setPlaybackState(android.media.session.PlaybackState.Builder().setState(3, 80_000, 1f).build())
+        }
+        shadowOf(app.getSystemService(android.media.session.MediaSessionManager::class.java)).addController(player)
+        weather("Tokyo", 2)
+        controller.destroy()
+        launch()
+        val card = find { it is MusicCard }
+        assertNotNull("music did not show up", card)
+        shot("12-music")
+        val (x, y) = centre(card!!)
+        touch(window.width * 0.9f, y) // next track: must not crash
+        touch(x * 0.6f, y) // opens the player
+        assertEquals("app.music", store().opens().last().app)
+    }
+
+    @Test fun searchButtonTurnsIntoDots() {
+        relaunchCalm()
+        val dots = find { it is Dots }!!
+        assertEquals(0f, dots.alpha, 0f)
+        val t = SystemClock.uptimeMillis()
+        val y = window.height / 2f
+        for ((a, x) in listOf(0 to 0.8f, 2 to 0.7f, 2 to 0.4f)) window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, window.width * x, y, 0))
+        assertEquals(1f, dots.alpha, 0f)
+        window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), 1, window.width * 0.4f, y, 0))
+        repeat(5) { settle() }
+        assertEquals(0f, dots.alpha, 0.01f)
+    }
+
+    @Test fun readsWeather() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"results":[{"name":"Osaka","latitude":34.69,"longitude":135.5}]}"""))
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"current":{"temperature_2m":-0.6,"weather_code":71,"is_day":0},"daily":{"temperature_2m_max":[3.4],"temperature_2m_min":[-2.5]}}"""))
+        server.start()
+        val base = server.url("").toString().trimEnd('/')
+        Weather.places = base
+        Weather.forecast = base
+        val n = Weather.read(Weather.fetch("Osaka", false))!!
+        assertEquals("Osaka -1 3 Snow false", "${n.city} ${n.degrees} ${n.high} ${n.words} ${n.day}")
+        assertEquals("/v1/search?count=1&name=Osaka", server.takeRequest().path)
+        assertTrue(server.takeRequest().path!!.startsWith("/v1/forecast?latitude=34.69&longitude=135.5&"))
+        server.shutdown()
+        assertNull(Weather.read("nonsense"))
+    }
+
+    @Test fun swipeDownSearches() {
+        val x = window.width / 2f
+        touch(x, window.height * 0.3f, x, window.height * 0.7f)
+        assertTrue(find { it is EditText }!!.isFocused)
+    }
+
+    @Test fun pullingPastTheLastPageShowsAllApps() {
+        touch(window.width * 0.9f, window.height / 2f, window.width * 0.2f, window.height / 2f)
+        assertNotNull(find { it is EditText })
+    }
+
+    @Test fun askWithoutKeyExplains() {
+        more("Ask Claude")
+        val d = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("no prompt", d)
+        assertEquals("Add key", d.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+    }
+
+    @Test fun badPasteKeepsScreen() {
+        val before = saved()
+        use("hello there")
+        assertEquals(before, saved())
+        assertTrue(described("Calendar") != null)
+    }
+}

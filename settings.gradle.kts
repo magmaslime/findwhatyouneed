@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "FindWhatYouNeed"
 include(":app")
+include(":launcher")
