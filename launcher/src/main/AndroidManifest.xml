@@ -6,6 +6,11 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
+
+    <!-- Only works once the user allows it: shortens the screen timeout for a moment, for the lock gesture -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.SET_WALLPAPER_HINTS" />
 
     <!-- Asked for only when the brief is tapped: the next events -->
@@ -106,18 +111,26 @@
                 android:resource="@xml/live" />
         </service>
 
-        <!-- Turns the screen off for the lock gesture, once the user allows it -->
-        <service
-            android:name=".Locker"
+        <!-- The lock gesture, the first way: may lock the screen once the user allows it, and nothing else -->
+        <receiver
+            android:name=".LockAdmin"
             android:exported="true"
             android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
             <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
             </intent-filter>
             <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/locker" />
-        </service>
+                android:name="android.app.device_admin"
+                android:resource="@xml/lock" />
+        </receiver>
+
+        <!-- The second way: black until the screen turns itself off -->
+        <activity
+            android:name=".DarkActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Dark" />
     </application>
 </manifest>

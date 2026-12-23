@@ -227,6 +227,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onStart() {
         super.onStart()
         Agenda.wake()
+        Lock.restore(this)
         Badges.seen = true
         widgets.start()
         if (Store.changedElsewhere) {
@@ -1134,7 +1135,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             "search" -> openDrawer(true)
             "ask" -> showAsk()
             "notifications" -> pullDown()
-            "lock" -> if (!Locker.lock()) allow("To lock with a gesture, open Installed apps in the list that comes up and turn on Prompt Launcher. It can only turn the screen off; it can’t see what’s on it.", Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            "lock" -> if (!Lock.go(this)) askHowToLock()
             "none" -> Unit
             else -> apps[a.removePrefix("app:")]?.let { launch(it, null) }
         }
@@ -2369,6 +2370,15 @@ class HomeActivity : Activity(), Blocks.Actions {
                 }
             }
 
+            if ("lock" in screen.gestures.values || Lock.way(this).isNotEmpty()) {
+                val ways = listOf(Lock.NOW to "Lock at once", Lock.DARK to "Go black first")
+                rows.link("How to lock", ways.firstOrNull { it.first == Lock.way(this) && Lock.ready(this) }?.second ?: "Not set up") { askHowToLock() }
+                rows.link("Stop locking", note = "Needed before uninstalling if you chose “Lock at once”.") {
+                    Lock.choose(this, "")
+                    change(screen.copy(gestures = screen.gestures.mapValues { if (it.value == "lock") "none" else it.value }))
+                }
+            }
+
             rows.section("Prompt Launcher")
             if (!isDefault()) rows.link("Make this my home screen") { becomeDefault() }
             rows.link("Claude", if (store.apiKey.isEmpty()) "No key" else "On") { claudeSettings() }
@@ -2393,6 +2403,21 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     /** Android switches these on in its own settings only, and first blocks them for apps from outside the Play Store. */
+    /** Shown the first time, and again if what was chosen isn't allowed. */
+    private fun askHowToLock() {
+        fun use(way: String) {
+            Lock.choose(this, way)
+            if (Lock.ready(this)) toast("Done. The gesture works now") else if (!startSafely(Lock.permission(this))) toast("This phone doesn’t offer that. Try the other way")
+        }
+        AlertDialog.Builder(this).setTitle("How should it lock?")
+            .setMessage("Go black first: the screen goes black right away and turns off about 10 seconds later. Your fingerprint keeps working. Until it’s off, a touch brings the screen back.\n\n" +
+                "Lock at once: the screen turns off right away. Android may then ask for your PIN instead of your fingerprint.\n\n" +
+                "Android asks you to allow it once.")
+            .setPositiveButton("Go black first") { _, _ -> use(Lock.DARK) }
+            .setNeutralButton("Lock at once") { _, _ -> use(Lock.NOW) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun allow(what: String, page: Intent) {
         val note = if (Build.VERSION.SDK_INT >= 33) "\n\nIf it's greyed out or “restricted”: tap App info here, then the three dots at the top right, then Allow restricted settings, and try again." else ""
         AlertDialog.Builder(this).setMessage(what + note)
