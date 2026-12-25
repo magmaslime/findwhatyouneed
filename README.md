@@ -46,8 +46,8 @@ The `launcher/` folder holds a second app: an Android home screen that Claude re
 - **Settings:** text colour, grid, icon size and shape, icon packs, notification badges, hidden apps and gestures.
 - **Default home screen:** tap *Set as home screen* at the top. If Android shows no question, its *Default home app* page opens; choose Prompt Launcher there.
 - **Motion:** pages, the app drawer and folders follow your finger and settle on springs, at the screen's highest refresh rate.
-- **Search:** swipe down or tap *Search*.
-- **All apps:** swipe up, or swipe left past the last page. Slide along the letters to jump. Hold an app to add, hide or uninstall it, or drag it out.
+- **Search:** swipe down or tap *Search*. All apps stay in view until you type.
+- **All apps:** swipe up, or swipe left past the last page. Inside, swipe sideways or up for more, and pull down to close. Slide along the letters to jump. Hold an app to add, hide or uninstall it, or drag it out.
 
 Claude can place apps, folders, suggestions, app lists, a clock, date, battery, text, search and ask boxes on a grid over several pages, and set the dock, gestures, colours, font and icon style. It can move other apps' widgets, but you add them by hand.
 

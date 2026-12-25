@@ -95,12 +95,21 @@ class Apps(private val context: Context) {
 
     private var drawn: Pair<List<App>, String>? = null
 
-    /** Draws every icon ahead of time so scrolling never has to wait for one. */
-    fun preload(shape: String) {
+    /** Every icon has been drawn. */
+    @Volatile var ready = false
+        private set
+
+    /** Draws every icon ahead of time so scrolling never has to wait for one. [then] is called, on any thread, once they are there. */
+    fun preload(shape: String, then: () -> Unit) {
         val list = all
-        if (drawn == list to shape && icons.isNotEmpty()) return
+        if (drawn == list to shape && icons.isNotEmpty()) return then()
         drawn = list to shape
-        thread(priority = Thread.MIN_PRIORITY) { for (a in list) icon(a, shape) }
+        ready = false
+        thread(priority = Thread.MIN_PRIORITY) {
+            for (a in list) icon(a, shape)
+            ready = true
+            then()
+        }
     }
 
     fun details(app: App) = attempt { service.startAppDetailsActivity(app.component, Process.myUserHandle(), null, null) }

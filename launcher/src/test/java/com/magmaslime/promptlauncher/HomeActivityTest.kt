@@ -21,6 +21,8 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.TextView
 import org.junit.After
@@ -280,6 +282,323 @@ class HomeActivityTest {
         @Suppress("DEPRECATION") home.onBackPressed()
         settle()
         assertNull(find { it is EditText })
+    }
+
+    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+    private fun up() = touch(window.width / 2f, window.height * 0.7f, window.width / 2f, window.height * 0.3f)
+    private fun down() = touch(window.width / 2f, window.height * 0.3f, window.width / 2f, window.height * 0.7f)
+    private fun back() {
+        @Suppress("DEPRECATION") home.onBackPressed()
+        settle()
+    }
+    /** To another app and back home. */
+    private fun away() {
+        controller.pause().stop()
+        settle()
+        controller.restart().resume()
+        settle()
+    }
+    private fun homeButton() {
+        controller.newIntent(Intent(Intent.ACTION_MAIN))
+        settle()
+    }
+
+    private val keys get() = home.getSystemService(InputMethodManager::class.java)
+    private val typing get() = window.findFocus() is EditText
+
+    /** Tells the launcher that a keyboard this high came up; 0 for gone. */
+    private fun keyboard(high: Int) {
+        val unit = home.resources.displayMetrics.density
+        val bar = android.graphics.Insets.of(0, 0, 0, (24 * unit).toInt())
+        root.dispatchApplyWindowInsets(
+            WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.navigationBars(), bar).setInsetsIgnoringVisibility(WindowInsets.Type.navigationBars(), bar)
+                .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.of(0, 0, 0, (high * unit).toInt())).setVisible(WindowInsets.Type.ime(), high > 0)
+                .build(),
+        )
+        settle()
+    }
+    private val root get() = window.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+
+    private fun allApps(whenever: String, search: Boolean = false): Drawer {
+        val d = find { it is Drawer } as Drawer?
+        assertNotNull("$whenever: the drawer didn't come", d)
+        assertNotNull("$whenever: the apps are missing", find(d!!) { it is Leaves })
+        assertNotNull("$whenever: an app is missing", find(d.leaves) { it.contentDescription == "Racer" })
+        assertEquals("$whenever: not the first page", 0, d.leaves.current)
+        assertEquals("$whenever: something is still typed", "", d.query)
+        assertEquals("$whenever: cursor in the search box", search, typing)
+        assertEquals("$whenever: keyboard", search, shadowOf(keys).isSoftInputVisible)
+        return d
+    }
+
+    /** Home, with no drawer, and no keyboard either now or when Android thinks someone was typing. */
+    private fun onlyHome(whenever: String) {
+        assertNull("$whenever: the drawer is there", find { it is Drawer })
+        assertFalse("$whenever: the hidden search box has the cursor", typing)
+        assertFalse("$whenever: a keyboard without the drawer", shadowOf(keys).isSoftInputVisible)
+        val field = everything(window).filterIsInstance<Drawer>().firstOrNull()?.field ?: return
+        assertFalse("$whenever: the hidden search box can be given the cursor", field.requestFocus() || field.isFocused)
+    }
+    private fun everything(v: View): List<View> = listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { everything(v.getChildAt(it)) } else emptyList()
+
+    /** So that there is something to suggest. */
+    private fun useSomeApps() {
+        for (n in listOf("mail", "maps", "music", "racer", "clock")) store().opened("app.$n")
+        away()
+        Thread.sleep(300) // ranking happens on its own thread
+        settle()
+    }
+
+    @Test fun theDrawerAlwaysComesWithAllApps() {
+        useSomeApps()
+        up()
+        allApps("first time")
+        back()
+        onlyHome("back")
+        homeButton()
+        onlyHome("home button")
+        up()
+        allApps("after the home button")
+        homeButton()
+        onlyHome("home button in the drawer")
+        away()
+        onlyHome("back from another app")
+        up()
+        allApps("after another app")
+        homeButton()
+
+        down()
+        val d = allApps("to search", search = true)
+        assertNotNull(text("Suggestions"))
+        d.field.setText("ch")
+        settle()
+        assertNull("results and pages at once", find { it is Leaves })
+        homeButton()
+        onlyHome("home button while searching")
+        up()
+        allApps("after a search")
+        homeButton()
+
+        // An app opened from the search, then home again.
+        down()
+        d.field.setText("ch")
+        settle()
+        press("Chess")
+        assertFalse("home was left with the keyboard up", shadowOf(keys).isSoftInputVisible)
+        away()
+        onlyHome("after an app was found")
+        down()
+        allApps("next search", search = true)
+    }
+
+    @Test fun theKeyboardNeverComesAlone() {
+        // Shut again before the keyboard was even asked for.
+        home.drawer(search = true)
+        homeButton()
+        onlyHome("shut at once")
+        // Up on its own, whatever the reason.
+        controller.windowFocusChanged(true)
+        keys.showSoftInput(window, 0)
+        keyboard(300)
+        onlyHome("keyboard out of nowhere")
+        keyboard(0)
+        // In a dialog there is a box to type in, even if it isn't here.
+        controller.windowFocusChanged(false)
+        keys.showSoftInput(window, 0)
+        keyboard(300)
+        assertTrue("took a dialog's keyboard away", shadowOf(keys).isSoftInputVisible)
+        val softInput = home.packageManager.getActivityInfo(home.componentName, 0).softInputMode
+        assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN, softInput and android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE)
+    }
+
+    @Test fun theKeyboardSlidesOverTheApps() {
+        useSomeApps()
+        fun top(name: String) = IntArray(2).also { v -> find((find { it is Leaves })!!) { it.contentDescription == name }!!.getLocationInWindow(v) }[1]
+        keyboard(0)
+        up()
+        val before = listOf("Browser", "Racer").map { top(it) }
+        assertNotNull(find { it is Scrubber })
+        homeButton()
+        down()
+        // A floating keyboard covers nothing, and yet the cursor is in the box.
+        assertEquals("icons moved when the cursor came", before, listOf("Browser", "Racer").map { top(it) })
+        keyboard(300)
+        shot("2-suggestions")
+        val d = allApps("keyboard up", search = true)
+        val edge = window.height - (300 * home.resources.displayMetrics.density).toInt()
+        assertTrue("the box is behind the keyboard", centre(d.field).second + d.field.height / 2 <= edge)
+        assertEquals("icons moved when the keyboard came", before, listOf("Browser", "Racer").map { top(it) })
+        assertNotNull(text("Suggestions"))
+        // Put away with its own button: back to all apps, letters and kinds.
+        shadowOf(keys).let { keys.hideSoftInputFromWindow(window.windowToken, 0) }
+        keyboard(0)
+        allApps("keyboard put away")
+        assertNull(text("Suggestions"))
+        assertNotNull(find { it is Scrubber })
+        assertNotNull(text("All"))
+    }
+
+    /** Between the finger going down and the first thing the launcher hears, a busy phone can lose most of a swipe. */
+    @Test fun aSwipeCountsFromWhereItBegan() {
+        fun late(y1: Float, y2: Float) {
+            val t = SystemClock.uptimeMillis()
+            fun send(a: Int, y: Float) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, window.width / 2f, window.height * y, 0))
+            send(MotionEvent.ACTION_DOWN, y1)
+            pass(300)
+            for (y in listOf(y2 - 0.02f, y2 - 0.01f, y2)) {
+                send(MotionEvent.ACTION_MOVE, y)
+                pass(60)
+            }
+            send(MotionEvent.ACTION_UP, y2)
+            settle()
+        }
+        late(0.7f, 0.45f)
+        allApps("late swipe")
+        back()
+        // A finger that turns back means no.
+        val t = SystemClock.uptimeMillis()
+        fun send(a: Int, y: Float) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, window.width / 2f, window.height * y, 0))
+        send(MotionEvent.ACTION_DOWN, 0.7f)
+        for (y in listOf(0.65f, 0.6f, 0.55f, 0.5f, 0.55f, 0.6f, 0.65f, 0.7f)) {
+            send(MotionEvent.ACTION_MOVE, y)
+            pass(16)
+        }
+        send(MotionEvent.ACTION_UP, 0.7f)
+        settle()
+        onlyHome("turned back")
+    }
+
+    /**
+     * Of a quick flick, a busy phone may pass on two or three points. With more than 40 ms between them Android says that the
+     * finger stood still. The stand-in for its speed meter says so when it is all over within 10 ms, which does as well.
+     */
+    @Test fun aShortFlickIsEnough() {
+        for (between in listOf(true, false)) {
+            fun flick(dx: Float, dy: Float) {
+                val t = SystemClock.uptimeMillis()
+                fun send(a: Int, way: Float) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, window.width * (0.5f + dx * way), window.height * (0.5f + dy * way), 0))
+                send(MotionEvent.ACTION_DOWN, 0f)
+                pass(3)
+                if (between) send(MotionEvent.ACTION_MOVE, 0.6f)
+                pass(3)
+                send(MotionEvent.ACTION_UP, 1f)
+                settle()
+                pass(800)
+            }
+            val how = if (between) "with a point between" else "with only start and end"
+            flick(0f, -0.08f)
+            val d = allApps("flicked up $how")
+            flick(-0.2f, 0f)
+            assertEquals("next page $how", 1, d.leaves.current)
+            flick(0.2f, 0f)
+            assertEquals("page back $how", 0, d.leaves.current)
+            flick(0f, 0.13f)
+            onlyHome("flicked down $how")
+        }
+    }
+
+    /** Going back from the edge, or to another app along the bottom, is a swipe like any other until Android takes the finger for itself. */
+    @Test fun aSwipeThatAndroidTakesTurnsNoPage() {
+        fun taken() {
+            val t = SystemClock.uptimeMillis()
+            fun send(a: Int, x: Float) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, window.width * x, window.height / 2f, 0))
+            send(MotionEvent.ACTION_DOWN, 0.9f)
+            for (x in listOf(0.75f, 0.6f, 0.45f, 0.3f)) {
+                pass(8)
+                send(MotionEvent.ACTION_MOVE, x)
+            }
+            send(MotionEvent.ACTION_CANCEL, 0.3f)
+            settle()
+        }
+        use(night)
+        taken()
+        assertNotNull(described("Games"))
+        assertNull("the home screen turned a page", described("Photos"))
+        up()
+        val d = allApps("opened")
+        taken()
+        assertEquals("the drawer turned a page", 0, d.leaves.current)
+    }
+
+    @Test fun swipesInTheDrawerNeverSearch() {
+        up()
+        // Impatience, not a wish to go on.
+        up()
+        allApps("swiped twice")
+        pass(200)
+        up()
+        val d = find { it is Drawer } as Drawer
+        assertEquals("up goes on to the next page", 1, d.leaves.current)
+        assertFalse(typing || shadowOf(keys).isSoftInputVisible)
+        down()
+        allApps("and down back again")
+        down()
+        onlyHome("then down shuts it")
+
+        down()
+        down()
+        allApps("swiped down twice", search = true)
+        pass(200)
+        down()
+        allApps("the keyboard goes first")
+        down()
+        onlyHome("then the drawer")
+
+        down()
+        pass(200)
+        up()
+        allApps("up takes the keyboard away too")
+        centre(d.field).let { (x, y) -> touch(x, y) }
+        assertTrue(typing)
+        back()
+        allApps("so does back")
+        d.field.requestFocus()
+        d.field.setText("ch")
+        settle()
+        back()
+        assertEquals("ch" to false, d.query to typing)
+        back()
+        allApps("then what was typed goes")
+        back()
+        onlyHome("then the drawer goes")
+    }
+
+    @Test fun anAppUpdateDoesNotShutTheDrawer() {
+        val service = shadowOf(app.getSystemService(LauncherApps::class.java))
+        fun install(n: String) {
+            service.addActivity(Process.myUserHandle(), Shadow.newInstanceOf(LauncherActivityInfo::class.java).also { Shadow.extract<FakeInfo>(it).name = n })
+            service.notifyPackageAdded("app.${n.lowercase()}")
+            pass(1200)
+        }
+        up()
+        val y = window.height * 0.4f
+        touch(window.width * 0.9f, y, window.width * 0.2f, y)
+        install("Abacus")
+        val d = find { it is Drawer } as Drawer?
+        assertNotNull("an update shut the drawer", d)
+        assertEquals("an update turned the page", 1, d!!.leaves.current)
+        touch(window.width * 0.1f, y, window.width * 0.8f, y)
+        assertNotNull(find(d.leaves) { it.contentDescription == "Abacus" })
+        d.field.requestFocus()
+        d.field.setText("che")
+        settle()
+        install("Cheese")
+        assertEquals("che", d.query)
+        assertNotNull(find(d) { it.contentDescription == "Cheese" })
+        assertTrue(typing)
+        homeButton()
+        install("Dice")
+        up()
+        assertNotNull(find((find { it is Drawer } as Drawer).leaves) { it.contentDescription == "Dice" })
+    }
+
+    @Test fun theDrawerIsReadyBeforeTheFirstSwipe() {
+        repeat(100) { if (root.getChildAt(1) !is Drawer) { Thread.sleep(20); pass(200) } }
+        val d = root.getChildAt(1)
+        assertTrue("not built while idle", d is Drawer)
+        up()
+        assertTrue(allApps("ready") === d)
     }
 
     @Test fun pasteSwipeUndoAndRestart() {

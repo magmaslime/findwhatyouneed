@@ -2,6 +2,7 @@ package com.magmaslime.promptlauncher
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.WallpaperManager
@@ -41,6 +42,8 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
@@ -103,7 +106,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     private val reload = Runnable {
         apps.reload()
         dropFolder()
-        dropDrawer()
+        drawerChanged()
         render()
     }
     private val appChanges = object : LauncherApps.Callback() {
@@ -154,13 +157,16 @@ class HomeActivity : Activity(), Blocks.Actions {
         hurry(true)
         root = Root()
         root.setOnApplyWindowInsetsListener { _, i ->
-            insets = Rect(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom)
+            val keys = if (Build.VERSION.SDK_INT >= 30) i.getInsets(WindowInsets.Type.ime()).bottom else 0
+            insets = Rect(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, maxOf(i.systemWindowInsetBottom, keys))
             // The home screen ignores the keyboard, which only ever belongs to the drawer in front of it.
             home.setPadding(i.stableInsetLeft, i.stableInsetTop, i.stableInsetRight, i.stableInsetBottom)
             drawer?.let { inset(it) }
             folder?.setPadding(0, insets.top, 0, insets.bottom)
+            keyboardIs(if (Build.VERSION.SDK_INT >= 30) i.isVisible(WindowInsets.Type.ime()) else insets.bottom > i.stableInsetBottom)
             i
         }
+        if (Build.VERSION.SDK_INT >= 30) root.setWindowInsetsAnimationCallback(Ride())
         home = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(home, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         setContentView(root)
@@ -203,6 +209,11 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
     }
 
+    override fun onWindowFocusChanged(has: Boolean) {
+        super.onWindowFocusChanged(has)
+        if (has) stray()
+    }
+
     override fun onResume() {
         super.onResume()
         // The resolution or the default home app may have been changed in Settings meanwhile.
@@ -230,6 +241,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         Lock.restore(this)
         Badges.seen = true
         widgets.start()
+        main.postDelayed(ahead, 1500)
         if (Store.changedElsewhere) {
             Store.changedElsewhere = false
             store.layout()?.let { screen = it; render() }
@@ -250,6 +262,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         main.removeCallbacks(clock)
         main.removeCallbacks(calm)
         main.removeCallbacks(looker)
+        main.removeCallbacks(ahead)
         hurry(false)
         stopMeter()
         away = true
@@ -259,6 +272,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         showing?.dismiss(atOnce = true)
         dropFolder()
         hideKeyboard()
+        drawer?.sleep()
         drawerOpen.snapTo(0f)
     }
 
@@ -271,6 +285,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onDestroy() {
         main.removeCallbacks(calm)
         main.removeCallbacks(looker)
+        main.removeCallbacks(ahead)
         finder.shutdownNow()
         apps.unwatch(appChanges)
         main.removeCallbacks(reload)
@@ -315,7 +330,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         dropFolder()
         val everyday = store.layoutOf("") ?: screen
         screen = store.switchTo(id) { Focus.first(id, everyday, apps.names, ranked) }
-        dropDrawer()
+        drawerChanged()
         page = 0
         scroll.snapTo(0f)
         render(glide = true)
@@ -710,11 +725,9 @@ class HomeActivity : Activity(), Blocks.Actions {
         when {
             showing != null -> showing?.dismiss()
             folder != null -> closeFolder()
-            drawerOpen.target > 0f -> drawer.let { d ->
-                if (d != null && d.searching && !cameToSearch) {
-                    d.field.text.clear()
-                    hideKeyboard()
-                } else closeDrawer()
+            // One step at a time: the keyboard, what was typed, the drawer.
+            drawerOpen.target > 0f -> drawer?.let { d ->
+                if (d.typing) hideKeyboard() else if (d.searching) d.field.text.clear() else closeDrawer()
             }
             editing -> edit(false)
             page != 0 -> goTo(0)
@@ -730,7 +743,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         page = page.coerceIn(0, screen.pages.lastIndex)
         val theme = look()
         blocks = Blocks(this, apps, theme, this, editing)
-        apps.preload(theme.iconShape)
+        apps.preload(theme.iconShape) { main.post(ahead) }
 
         val top = Color.parseColor(theme.background)
         val new = GradientDrawable(
@@ -954,17 +967,21 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private fun apply(new: Layout, dropped: Map<String, RectF> = emptyMap()) {
         store.save(new, undoable = screen)
-        screen = new
-        dropDrawer()
+        show(new)
         render(glide = true, dropped)
+    }
+
+    private fun show(new: Layout) {
+        val same = new.theme == screen.theme
+        screen = new
+        if (!same) drawerChanged()
     }
 
     private fun undo() {
         val old = store.undo()
         if (old == null) toast("Nothing to undo") else {
             val open = folderItem()
-            screen = old
-            dropDrawer()
+            show(old)
             render(glide = true)
             if (folder != null) {
                 // The same folder may be somewhere else, or hold other apps, in the older screen.
@@ -1005,6 +1022,8 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun drawer(search: Boolean) = openDrawer(search)
 
     private fun launch(app: App, from: View?) {
+        // Android remembers a keyboard that was up when home was left, and brings it back with home.
+        hideKeyboard()
         if (apps.open(app, from)) store.opened(app.id)
     }
 
@@ -1162,6 +1181,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         private var held = false
         private var downX = 0f
         private var downY = 0f
+        private var startX = 0f
+        private var startY = 0f
         private var from = 0f
         private var fromPage = 0
         private var speed: VelocityTracker? = null
@@ -1176,6 +1197,10 @@ class HomeActivity : Activity(), Blocks.Actions {
 
         /** True while the home screen itself is in front. */
         private val front get() = folder == null && drawerOpen.target == 0f && showing == null
+
+        /** When the last swipe up or down at home ended, and which way it went. */
+        private var swipedAt = 0L
+        private var swiped = 0f
         private val active get() = front && !editing
         private val drawerReach get() = height * 0.65f
 
@@ -1238,6 +1263,8 @@ class HomeActivity : Activity(), Blocks.Actions {
                     touched = if (editTouch) hit(ev.x, ev.y) else null
                     downX = ev.x
                     downY = ev.y
+                    startX = ev.x
+                    startY = ev.y
                     fromPage = page
                     speed?.recycle()
                     speed = VelocityTracker.obtain()
@@ -1253,9 +1280,11 @@ class HomeActivity : Activity(), Blocks.Actions {
                         }
                     } else if (!decided && !held) decide(ev)
                 }
-                MotionEvent.ACTION_UP -> if (editTouch && !decided && !held) {
-                    held = true
-                    tapped(touched, ev.x, ev.y)
+                MotionEvent.ACTION_UP -> if (!decided && !held) {
+                    if (editTouch) {
+                        held = true
+                        tapped(touched, ev.x, ev.y)
+                    } else decide(ev) // Of a very quick swipe, where it ended may be all that came.
                 }
             }
             speed?.addMovement(ev)
@@ -1276,18 +1305,32 @@ class HomeActivity : Activity(), Blocks.Actions {
             val sideways = abs(dx) > abs(dy)
             val d = drawer
             if (d != null && drawerOpen.target > 0f && folder == null && showing == null) {
+                val pages = !d.searching && !d.keeps(downX, downY)
                 when {
                     d.overLetters(downX, downY) -> Unit
-                    sideways -> if (!d.searching && !d.keeps(downX, downY)) grab(Drag.LEAVES, ev)
+                    // Swiped once more because the drawer didn't seem to come: that is no wish to do something in it.
+                    !sideways && swiped * dy > 0 && downTime - swipedAt < 700 -> held = true
+                    sideways -> if (pages) {
+                        hideKeyboard()
+                        grab(Drag.LEAVES, ev)
+                    }
+                    // The keyboard goes first, and leaves what is behind it in full sight.
+                    d.typing && (if (dy < 0) pages else d.canPull()) -> {
+                        held = true
+                        hideKeyboard()
+                    }
+                    dy < 0 -> if (pages) {
+                        held = true
+                        d.leaves.scroll(1)
+                    }
+                    pages && d.leaves.depth > 0 -> {
+                        held = true
+                        d.leaves.scroll(-1)
+                    }
                     // Pulling down closes it.
-                    dy > 0 && d.canPull() -> {
+                    d.canPull() -> {
                         hideKeyboard()
                         grab(Drag.DRAWER, ev)
-                    }
-                    // Pushing up on the pages goes to the search box, as pulling down does at home.
-                    dy < 0 && !d.searching && !d.keeps(downX, downY) -> {
-                        held = true
-                        openDrawer(true)
                     }
                 }
                 return
@@ -1304,7 +1347,7 @@ class HomeActivity : Activity(), Blocks.Actions {
                 active && sideways -> grab(Drag.PAGES, ev)
                 active && scrolls(downX, downY) -> Unit
                 active && dy < 0 && screen.gestures["swipeUp"] == "drawer" -> {
-                    buildDrawer()
+                    buildDrawer().wake()
                     grab(Drag.DRAWER, ev)
                 }
                 active -> grab(Drag.OTHER, ev)
@@ -1345,38 +1388,69 @@ class HomeActivity : Activity(), Blocks.Actions {
             }
         }
 
-        /** Lets go: carries on at the finger's speed to wherever that was heading. */
+        /**
+         * Lets go: carries on at the finger's speed to wherever that was heading. The whole way of the finger counts.
+         * On a busy phone much of a quick swipe has gone by before anything could follow it.
+         */
         private fun release(ev: MotionEvent) {
             val s = speed ?: return
             s.computeCurrentVelocity(1000)
+            val across = (startX - ev.x) / width
+            // Android took the finger for itself, to go back or to another app: nothing was meant for here.
+            val taken = ev.actionMasked == MotionEvent.ACTION_CANCEL
             when (drag) {
                 Drag.PAGES -> {
-                    val v = -s.xVelocity / width
-                    val to = Math.round(scroll.value + v * 0.18f).coerceIn(fromPage - 1, fromPage + 1)
-                    goTo(to, v.coerceIn(-12f, 12f))
+                    val v = -pace(s.xVelocity, ev.x - startX, ev) / width
+                    val to = if (taken) fromPage else Math.round(from + across + v * 0.18f).coerceIn(fromPage - 1, fromPage + 1)
+                    goTo(to, if (taken) 0f else v.coerceIn(-12f, 12f))
                     // Pulling past the last page brings in all apps, like the App Library.
                     val pulled = from - (ev.x - downX) / width - views.lastIndex
                     if (!editing && fromPage == views.lastIndex && ev.actionMasked == MotionEvent.ACTION_UP && pulled > 0.3f) openDrawer(false)
                 }
                 Drag.LEAVES -> drawer?.leaves?.let {
-                    val v = -s.xVelocity / width
-                    it.go(Math.round(it.spring.value + v * 0.18f).coerceIn(fromPage - 1, fromPage + 1), v.coerceIn(-12f, 12f))
+                    val v = -pace(s.xVelocity, ev.x - startX, ev) / width
+                    val to = if (taken) fromPage else Math.round(from + across + v * 0.18f).coerceIn(fromPage - 1, fromPage + 1)
+                    it.go(to, if (taken) 0f else v.coerceIn(-12f, 12f))
                     // Pulling past the first page goes back home, the way pulling past home's last page came here.
                     if (fromPage == 0 && ev.actionMasked == MotionEvent.ACTION_UP && from - (ev.x - downX) / width < -0.3f) closeDrawer()
                 }
                 Drag.DRAWER -> {
-                    val v = -s.yVelocity / drawerReach
-                    if (drawerOpen.value + v * 0.15f > 0.5f) drawerOpen.animateTo(1f, v.coerceIn(-10f, 10f))
-                    else closeDrawer(v.coerceIn(-10f, 10f))
+                    val v = -pace(s.yVelocity, ev.y - startY, ev) / drawerReach
+                    val to = from + (startY - ev.y) / drawerReach + v * 0.15f
+                    // Whoever began to open or close it means it: it doesn't take half the way, only a finger that doesn't turn back.
+                    val open = when {
+                        taken -> from > 0.5f
+                        from > 0.5f -> to > 0.65f
+                        else -> to > 0.15f
+                    }
+                    if (from < 0.5f) swiped(ev, -1f)
+                    if (open) drawerOpen.animateTo(1f, v.coerceIn(-10f, 10f)) else closeDrawer(v.coerceIn(-10f, 10f))
                 }
                 Drag.OTHER -> {
                     val dy = ev.y - downY
-                    if (ev.actionMasked == MotionEvent.ACTION_UP && abs(dy) > dp(48)) post { gesture(if (dy < 0) "swipeUp" else "swipeDown") }
+                    if (ev.actionMasked == MotionEvent.ACTION_UP && abs(dy) > dp(48)) {
+                        swiped(ev, dy)
+                        post { gesture(if (dy < 0) "swipeUp" else "swipeDown") }
+                    }
                 }
                 Drag.NONE -> Unit
             }
             // Children still need to see this touch as taken, so the state is cleared on the next one.
             held = true
+        }
+
+        /**
+         * How fast the finger was going. With more than 40 ms between two points Android can't tell and says 0. If that
+         * happens to a quick flick, it had the speed of its whole [way].
+         */
+        private fun pace(told: Float, way: Float, ev: MotionEvent): Float {
+            val took = ev.eventTime - downTime
+            return if (told == 0f && took in 1..250) way * 1000 / took else told
+        }
+
+        private fun swiped(ev: MotionEvent, way: Float) {
+            swipedAt = ev.eventTime
+            swiped = way
         }
 
         override fun onInterceptTouchEvent(ev: MotionEvent) = drag != Drag.NONE || held || editTouch || lifted != null
@@ -1419,7 +1493,7 @@ class HomeActivity : Activity(), Blocks.Actions {
                 if (h.suggested) list += Choice("Don't Suggest", R.drawable.ic_hide) { store.unsuggested += app.id; blocks.refresh() }
                 else list += Choice("Hide App", R.drawable.ic_hide) {
                     store.hidden += app.id
-                    dropDrawer()
+                    drawerChanged()
                     blocks.refresh()
                     toast("Hidden. Bring it back in Settings.")
                 }
@@ -2014,21 +2088,36 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private var drawer: Drawer? = null
 
-    /** The drawer was opened to search, so leaving the search leaves the drawer. */
-    private var cameToSearch = false
+    private fun inset(d: Drawer) = d.inset(insets, insets.bottom - home.paddingBottom)
+    private fun shownApps() = store.hidden.let { h -> apps.all.filter { it.id !in h } }
+    private fun usable() = (if (root.height > 0) root.height else resources.displayMetrics.heightPixels) - home.paddingTop - home.paddingBottom
 
-    private fun inset(panel: View) = panel.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+    /** The drawer is built once and then only slides, so opening it never waits. Even so, it has to have every app there is. */
+    private fun buildDrawer(): Drawer = drawer?.also {
+        val now = shownApps()
+        if (it.apps != now || it.high != usable()) it.fill(now, usable())
+    } ?: Drawer(this, shownApps(), usable(), finds).also {
+        drawer = it
+        inset(it)
+        it.visibility = View.INVISIBLE
+        root.addView(it, 1, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        it.leaves.prepare()
+    }
 
-    /** The drawer is built once and then only slides, so opening it never waits. */
-    private fun buildDrawer() {
-        if (drawer != null) return
-        val height = (if (root.height > 0) root.height else resources.displayMetrics.heightPixels) - home.paddingTop - home.paddingBottom
-        drawer = Drawer(this, apps.all.filter { it.id !in store.hidden }, height, finds).also {
-            inset(it)
-            it.visibility = View.INVISIBLE
-            root.addView(it, 1, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            it.leaves.prepare()
+    /** Builds it while nothing else happens, so that not even the first swipe has to wait. */
+    private val ahead = object : Runnable {
+        override fun run() {
+            main.removeCallbacks(this)
+            if (away || isDestroyed || drawer != null || editing || !apps.ready) return
+            val busy = root.height == 0 || touching || listOfNotNull(scroll, folderOpen, arrive, morph).any { it.running }
+            if (busy) main.postDelayed(this, 700) else buildDrawer()
         }
+    }
+
+    /** Its apps, or how they look, have changed. If someone is in it, it stays open. */
+    private fun drawerChanged() {
+        val d = drawer ?: return
+        if (d.visibility == View.VISIBLE) d.fill(shownApps(), usable()) else dropDrawer()
     }
 
     private val finder = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -2138,11 +2227,13 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun placeDrawer(at: Float) {
         placeHome()
         val d = drawer ?: return
-        if (at <= 0f && drawerOpen.target <= 0f) {
+        d.open = at
+        if (at <= 0.003f && !d.awake) {
             if (d.visibility == View.VISIBLE) {
                 // Ready for next time.
                 d.visibility = View.INVISIBLE
                 d.reset()
+                stray()
             }
             return
         }
@@ -2151,38 +2242,97 @@ class HomeActivity : Activity(), Blocks.Actions {
         d.alpha = (at * 1.6f).coerceIn(0f, 1f)
     }
 
+    /** All apps; with [search], ready to type as well. */
     private fun openDrawer(search: Boolean) {
-        if (drawerOpen.target == 0f) cameToSearch = search
-        buildDrawer()
+        val d = buildDrawer()
+        d.wake()
         Agenda.refresh(this)
         drawerOpen.animateTo(1f)
-        if (search) drawer?.field?.let { f ->
-            f.post {
-                f.requestFocus()
-                getSystemService(InputMethodManager::class.java).showSoftInput(f, 0)
-            }
+        if (search) d.post {
+            // It may have been shut again meanwhile, and then the keyboard would come without it.
+            if (drawer !== d || !d.awake) return@post
+            d.field.requestFocus()
+            getSystemService(InputMethodManager::class.java).showSoftInput(d.field, 0)
         }
     }
 
-    private fun hideKeyboard(v: View) = getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
-
-    private fun hideKeyboard() {
-        val d = drawer ?: return
-        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(d.windowToken, 0)
-        d.requestFocus()
-    }
-
     private fun closeDrawer(velocity: Float = 0f) {
-        if (drawer == null) return
+        val d = drawer ?: return
         hideKeyboard()
+        d.sleep()
         drawerOpen.animateTo(0f, velocity)
     }
 
-    /** Throws the drawer away, because its apps or their look changed. */
     private fun dropDrawer() {
-        drawer?.let { root.removeView(it) }
+        val d = drawer ?: return
+        if (d.typing) hideKeyboard()
+        root.removeView(d)
         drawer = null
         drawerOpen.snapTo(0f)
+        main.postDelayed(ahead, 700)
+    }
+
+    // ---- the keyboard
+
+    private var keyboard = false
+
+    private fun hideKeyboard(v: View) {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
+        // That only works for a box that still has the cursor. This always does.
+        if (Build.VERSION.SDK_INT >= 30) root.windowInsetsController?.hide(WindowInsets.Type.ime())
+    }
+
+    private fun hideKeyboard() {
+        hideKeyboard(root)
+        drawer?.rest()
+    }
+
+    /** Putting the keyboard away is the end of typing, however that was done. */
+    private fun keyboardIs(up: Boolean) {
+        val was = keyboard
+        keyboard = up
+        if (was && !up) drawer?.rest()
+        if (up && !was) stray()
+    }
+
+    /** A keyboard that came without a box to type in, for example late, after the drawer was shut again. */
+    private fun stray() {
+        if (keyboard && root.hasWindowFocus() && root.findFocus() !is EditText) hideKeyboard(root)
+    }
+
+    /** Lets the search box ride up and down on the keyboard. */
+    @TargetApi(30)
+    private inner class Ride : WindowInsetsAnimation.Callback(DISPATCH_MODE_STOP) {
+        /** Where the top of the keyboard is, or of the bar at the bottom, counted from below. */
+        private var at = 0
+        private var moving = false
+
+        // Everything has been laid out for where it ends by the time it starts, so it has to be shown where it still is.
+        override fun onPrepare(a: WindowInsetsAnimation) {
+            if (!moving) at = insets.bottom
+            moving = true
+        }
+
+        override fun onStart(a: WindowInsetsAnimation, b: WindowInsetsAnimation.Bounds): WindowInsetsAnimation.Bounds {
+            place()
+            return b
+        }
+
+        override fun onProgress(i: WindowInsets, all: List<WindowInsetsAnimation>): WindowInsets {
+            at = maxOf(i.getInsets(WindowInsets.Type.ime()).bottom, i.getInsets(WindowInsets.Type.systemBars()).bottom)
+            place()
+            return i
+        }
+
+        override fun onEnd(a: WindowInsetsAnimation) {
+            moving = false
+            at = insets.bottom
+            place()
+        }
+
+        private fun place() {
+            drawer?.ride((insets.bottom - at).toFloat())
+        }
     }
 
     // ---- asking Claude
@@ -2338,7 +2488,7 @@ class HomeActivity : Activity(), Blocks.Actions {
                 if (packs.size == 1) toast("No icon pack is installed. You can get them from the Play Store.") else choose("Icon pack", packs, store.iconPack) {
                     store.iconPack = it
                     apps.usePack(it)
-                    dropDrawer()
+                    drawerChanged()
                     render()
                     fill()
                 }
@@ -2357,7 +2507,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             if (store.hidden.isNotEmpty()) rows.link("Hidden apps", "${store.hidden.size}") {
                 val hidden = store.hidden.sortedBy { apps[it]?.label ?: it }
                 AlertDialog.Builder(this).setTitle("Tap to show again")
-                    .setItems(hidden.map { apps[it]?.label ?: it }.toTypedArray()) { _, i -> store.hidden -= hidden[i]; dropDrawer(); blocks.refresh(); fill() }
+                    .setItems(hidden.map { apps[it]?.label ?: it }.toTypedArray()) { _, i -> store.hidden -= hidden[i]; drawerChanged(); blocks.refresh(); fill() }
                     .show()
             }
 

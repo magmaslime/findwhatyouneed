@@ -1,10 +1,12 @@
 package com.magmaslime.promptlauncher
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.LauncherActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
@@ -12,6 +14,7 @@ import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -57,6 +60,10 @@ class Leaves(context: Context, val pages: List<List<App>>, private val rows: Int
     }
 
     private val made = arrayOfNulls<Leaf>(pages.size)
+
+    /** How many pages were gone down by swiping up, which swiping down then goes back. */
+    var depth = 0
+        private set
     val spring = Spring(0f, 0.38f) { place(it) }
     val current get() = Math.round(spring.target).coerceIn(0, maxOf(0, pages.lastIndex))
     private val neighbours = Runnable { for (i in current - 1..current + 1) make(i) }
@@ -102,13 +109,29 @@ class Leaves(context: Context, val pages: List<List<App>>, private val rows: Int
     }
 
     fun go(to: Int, velocity: Float = 0f) {
+        depth = 0
+        slide(to, velocity)
+    }
+
+    /** One page further, or back with -1, for those who scroll down through their apps. */
+    fun scroll(by: Int) {
+        val to = current + by
+        if (to !in pages.indices) return
+        slide(to, by * 2f)
+        depth = maxOf(0, depth + by)
+    }
+
+    private fun slide(to: Int, velocity: Float) {
         val n = to.coerceIn(0, maxOf(0, pages.lastIndex))
         // Far away pages come in from next door, without racing past everything between.
         if (abs(n - spring.value) > 1.5f) spring.snapTo(if (n > spring.value) n - 1f else n + 1f)
         spring.animateTo(n.toFloat(), velocity) { prepare() }
     }
 
-    fun jump(to: Int) = spring.snapTo(to.coerceIn(0, maxOf(0, pages.lastIndex)).toFloat())
+    fun jump(to: Int) {
+        depth = 0
+        spring.snapTo(to.coerceIn(0, maxOf(0, pages.lastIndex)).toFloat())
+    }
 
     /** Dims everything but the apps for which [keep] is true; null shows all again. */
     fun point(keep: ((App) -> Boolean)?) = made.forEach { l ->
@@ -127,9 +150,12 @@ class Leaves(context: Context, val pages: List<List<App>>, private val rows: Int
     companion object { const val COLUMNS = 4 }
 }
 
-/** All apps on pages that go left and right, one kind after another, with the search box within reach of a thumb. */
+/**
+ * All apps on pages that go left and right, one kind after another, with the search box within reach of a thumb.
+ * The pages stay in sight until something is typed: the keyboard slides over them, with a few suggestions on top of it.
+ */
 @SuppressLint("ViewConstructor")
-class Drawer(context: Context, private val apps: List<App>, height: Int, private val host: Host) : LinearLayout(context) {
+class Drawer(context: Context, list: List<App>, height: Int, private val host: Host) : LinearLayout(context) {
     interface Host {
         /** An app as it stands on a page: opens when tapped, can be picked up when held. */
         fun frame(app: App): FrameLayout
@@ -148,12 +174,17 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
 
     private val unit = resources.displayMetrics.density
     private fun dp(v: Int) = (v * unit).toInt()
-    private val byId = apps.associateBy { it.id }
-    private val entries by lazy { apps.map { Search.Entry(it.id, it.label) } }
+    var apps: List<App> = emptyList()
+        private set
+    var high = 0
+        private set
+    private var byId: Map<String, App> = emptyMap()
+    private var entries: List<Search.Entry> = emptyList()
 
     /** Name, and which page it begins on. */
     private val sections = ArrayList<Pair<String, Int>>()
-    val leaves: Leaves
+    lateinit var leaves: Leaves
+        private set
     private val letters = Scrubber(context, { to(it) }) { postDelayed(undim, 500) }
     private val undim = Runnable { leaves.point(null) }
     private val marks = FrameLayout(context)
@@ -164,19 +195,74 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
     private val pillRow = strip(pills)
     private val found = LinearLayout(context).apply { orientation = VERTICAL; gravity = Gravity.BOTTOM; clipChildren = false }
     private val results = ScrollView(context).apply { isFillViewport = true; isVerticalScrollBarEnabled = false; clipChildren = false; visibility = View.GONE }
+    private val stage = Stage()
+
+    /** Letters and dots; kinds or places to search; the likeliest apps. */
+    private val shelf = FrameLayout(context)
+    private val hints = LinearLayout(context).apply { orientation = VERTICAL; clipChildren = false; visibility = View.GONE }
     private val frames = HashMap<String, FrameLayout>()
     private var section = -1
     private var best: (() -> Unit)? = null
     val field = EditText(context)
     val query get() = field.text.toString().trim()
-    val searching get() = field.isFocused || query.isNotEmpty()
+
+    /** Something is typed, so what was found has taken the place of the pages. */
+    val searching get() = query.isNotEmpty()
+
+    /** The cursor is in the box. */
+    val typing get() = field.isFocused
+
+    /** How tall the pages are without a keyboard, how much of the drawer the keyboard covers, and whether that leaves room for more. */
+    private var room = 0
+    private var covered = 0
+    private var roomy = true
+
+    /** The height of everything under the pages. */
+    private val below = dp(MARKS) + dp(SHELF) + dp(6) + dp(BOX) + dp(12)
+
+    /** Open, or on its way there. */
+    var awake = false
+        private set
+
+    /** How far it has come up, 0 to 1. */
+    var open = 0f
+    private var deaf = false
 
     init {
         orientation = VERTICAL
         setBackgroundColor(0xE6121216.toInt())
         isClickable = true
-        isFocusableInTouchMode = true
-        val rows = ((height - dp(158)) / dp(98)).coerceIn(3, 7)
+        defaultFocusHighlightEnabled = false
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+        clipChildren = false
+        clipToPadding = false // the box rides on the keyboard, through the space kept free for it
+
+        results.addView(found)
+        stage.addView(results, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).also { it.setMargins(dp(8), dp(8), dp(8), 0) })
+        addView(stage, LayoutParams(MATCH_PARENT, 0, 1f))
+        marks.clipChildren = false
+        marks.addView(letters, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        addView(marks, LayoutParams(MATCH_PARENT, dp(MARKS)))
+        shelf.addView(chipRow, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
+        shelf.addView(pillRow, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
+        addView(shelf, LayoutParams(MATCH_PARENT, dp(SHELF)))
+        addView(hints, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(box(), LayoutParams(MATCH_PARENT, dp(BOX)).also { it.setMargins(dp(16), dp(6), dp(16), dp(12)) })
+        fill(list, height)
+    }
+
+    /** Takes in the apps there are now, on a screen this high. Whoever has the drawer open stays on their page, with what they typed. */
+    fun fill(list: List<App>, height: Int) {
+        val old = if (::leaves.isInitialized) leaves else null
+        apps = list
+        high = height
+        byId = apps.associateBy { it.id }
+        entries = apps.map { Search.Entry(it.id, it.label) }
+        frames.clear()
+        sections.clear()
+        // On a small screen the keyboard leaves no room for more than the pages.
+        roomy = height >= dp(600)
+        val rows = ((height - below - dp(12)) / dp(98)).coerceIn(3, 7)
         val size = rows * Leaves.COLUMNS
         val pages = ArrayList<List<App>>()
         fun add(name: String, list: List<App>) {
@@ -192,26 +278,85 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
         val kinds = apps.groupBy { Categories.of(it.id, it.label, try { it.info.applicationInfo.category } catch (_: Exception) { -1 }) }
         for (k in Categories.ORDER) add(k, kinds[k].orEmpty())
         leaves = Leaves(context, pages, rows, host::frame) { moved(it) }
+        old?.let { stage.removeView(it) }
+        stage.addView(leaves, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).also { it.setMargins(dp(8), dp(8), dp(8), 0) })
         letters.letters = apps.map { Scrubber.letter(it.label) }.distinct()
-
-        results.addView(found)
-        addView(FrameLayout(context).apply {
-            clipChildren = false
-            addView(leaves, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).also { it.setMargins(dp(8), dp(8), dp(8), 0) })
-            addView(results, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).also { it.setMargins(dp(8), dp(8), dp(8), 0) })
-        }, LayoutParams(MATCH_PARENT, 0, 1f))
-        marks.clipChildren = false
-        marks.addView(letters, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        addView(marks, LayoutParams(MATCH_PARENT, dp(34)))
-        addView(FrameLayout(context).apply {
-            addView(chipRow, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
-            addView(pillRow, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
-        }, LayoutParams(MATCH_PARENT, dp(44)))
-        pillRow.visibility = View.GONE
+        chips.removeAllViews()
         sections.forEachIndexed { i, (name, first) -> chips.addView(chip(name) { leaves.go(first) }.also { it.tag = i }) }
-        addView(box(), LayoutParams(MATCH_PARENT, dp(50)).also { it.setMargins(dp(16), dp(6), dp(16), dp(12)) })
-        clipChildren = false
-        moved(0f)
+        section = -1
+        leaves.jump(old?.current ?: 0)
+        if (old != null) leaves.prepare()
+        hints.visibility = View.GONE
+        look()
+    }
+
+    /**
+     * Shut or shutting, taps are for the home screen. On its way up they are for nobody: whoever taps then
+     * still means what was there before, and would open an app they never saw.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) deaf = !awake || open < 0.6f
+        return if (deaf) awake else super.dispatchTouchEvent(ev)
+    }
+
+    override fun onMeasure(w: Int, h: Int) {
+        room = MeasureSpec.getSize(h) - paddingTop - (paddingBottom - covered) - below
+        super.onMeasure(w, h)
+    }
+
+    /** Keeps clear of the bars and of the keyboard, which covers [keyboard] on top of what the bars do. */
+    fun inset(safe: Rect, keyboard: Int) {
+        covered = keyboard
+        setPadding(safe.left, safe.top, safe.right, safe.bottom)
+    }
+
+    /** While the keyboard slides, the box rides on it: [by] is how far that still is from its place. */
+    fun ride(by: Float) {
+        for (v in listOf(results, marks, shelf, hints, field)) v.translationY = by
+        stage.slack = by
+    }
+
+    /** Holds the pages. The keyboard slides over them and doesn't squeeze them, so no icon moves when it comes or goes. */
+    private inner class Stage : FrameLayout(context) {
+        var slack = 0f
+            set(v) {
+                field = v
+                trim()
+            }
+        private val cut get() = height < room
+        private val soften = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 160
+            addUpdateListener { invalidate() }
+        }
+
+        init {
+            clipChildren = false
+            setWillNotDraw(false)
+            setFadingEdgeLength(dp(26))
+        }
+
+        override fun onMeasure(w: Int, h: Int) {
+            leaves.layoutParams.height = maxOf(0, room - dp(8))
+            super.onMeasure(w, h)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            trim()
+        }
+
+        /** Only what goes on behind the box fades towards it. Results end above it. */
+        fun trim() {
+            val fade = cut && slack == 0f && !searching
+            if (fade != isVerticalFadingEdgeEnabled) {
+                isVerticalFadingEdgeEnabled = fade
+                if (fade) soften.start() else soften.cancel()
+            }
+            clipBounds = if (cut || slack < 0f) Rect(-width, -height, 2 * width, height + slack.toInt()) else null
+        }
+
+        override fun getTopFadingEdgeStrength() = 0f
+        override fun getBottomFadingEdgeStrength() = if (cut) soften.animatedValue as Float else 0f
     }
 
     private fun installed(i: LauncherActivityInfo) = try { i.firstInstallTime } catch (_: Exception) { 0L }
@@ -259,7 +404,7 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun afterTextChanged(s: Editable) = look()
         })
-        onFocusChangeListener = OnFocusChangeListener { _, _ -> look() }
+        onFocusChangeListener = OnFocusChangeListener { _, _ -> if (awake) look() }
         setOnEditorActionListener { _, _, _ -> best?.invoke(); true }
     }
 
@@ -296,7 +441,7 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
     }
 
     /** Whether a sideways swipe that begins here belongs to something else than the pages. */
-    fun keeps(x: Float, y: Float): Boolean = listOf(marks, chipRow.parent as View, field).any { v -> over(v, x, y) }
+    fun keeps(x: Float, y: Float): Boolean = listOf(marks, shelf, field).any { v -> v.isShown && over(v, x, y) }
     fun overLetters(x: Float, y: Float) = letters.isShown && over(letters, x, y)
 
     private fun over(v: View, x: Float, y: Float): Boolean {
@@ -307,9 +452,39 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
 
     fun canPull() = !results.isShown || !results.canScrollVertically(-1)
 
-    /** Ready for next time. */
+    // ---- the cursor
+
+    /** Opening: whichever way it came up, it begins with all apps, and the box may be typed in. */
+    fun wake() {
+        if (awake) return
+        reset()
+        awake = true
+        descendantFocusability = FOCUS_BEFORE_DESCENDANTS
+    }
+
+    /**
+     * Shutting. From here on nothing inside can have the cursor. Android brings the keyboard up by itself for whatever has it
+     * when home comes back to the front, and the next one to open the drawer would find it in the middle of a search.
+     */
+    fun sleep() {
+        awake = false
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+        rest()
+    }
+
+    /** Takes the cursor out of the box. With nothing typed, that is back to all apps. */
+    fun rest() {
+        if (!typing) return
+        // Older versions of Android look for somewhere else to put it, and would find the box again.
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+        field.clearFocus()
+        if (awake) descendantFocusability = FOCUS_BEFORE_DESCENDANTS
+    }
+
+    /** All apps from the first page, nothing typed. */
     fun reset() {
-        if (field.text.isNotEmpty()) field.text.clear()
+        rest()
+        if (field.text.isNotEmpty()) field.text.clear() else look()
         leaves.point(null)
         leaves.jump(0)
         leaves.prepare()
@@ -324,19 +499,19 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
         val q = query
         val now = ++turn
         val on = searching
+        // Nothing typed yet: all apps stay, and suggestions take the place of letters and kinds.
+        val ready = typing && !on
         leaves.visibility = if (on) View.INVISIBLE else View.VISIBLE
         results.visibility = if (on) View.VISIBLE else View.GONE
-        marks.visibility = if (on) View.GONE else View.VISIBLE
-        chipRow.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
-        (chipRow.parent as View).visibility = if (on && q.isEmpty()) View.GONE else View.VISIBLE
-        pillRow.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
+        stage.trim()
+        sight(marks, !on && !ready)
+        sight(shelf, !ready)
+        chipRow.visibility = if (on) View.GONE else View.VISIBLE
+        pillRow.visibility = if (on) View.VISIBLE else View.GONE
+        if (!ready) sight(hints, false) else if (hints.visibility != View.VISIBLE) suggest()
         if (!on) {
-            found.removeAllViews()
-            return
-        }
-        if (q.isEmpty()) {
             best = null
-            show(q, host.wanted(8).ifEmpty { apps.take(8) }, null, emptyList())
+            found.removeAllViews()
             return
         }
         val list = Search.rank(q, entries, host.ranks(), host.picks()).take(8).mapNotNull { byId[it] }
@@ -360,6 +535,37 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
         }
     }
 
+    private fun suggest() {
+        hints.removeAllViews()
+        val list = if (roomy) host.wanted(Leaves.COLUMNS) else emptyList()
+        if (list.isEmpty()) return
+        hints.addView(words("Suggestions", 13f, 0x99FFFFFF.toInt()), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.setMargins(dp(20), dp(8), 0, dp(6)) })
+        hints.addView(line(list) { null }, LayoutParams(MATCH_PARENT, dp(94)).also { it.setMargins(dp(8), 0, dp(8), 0) })
+        sight(hints, true)
+    }
+
+    /** Rows come softly, for whoever is looking, and leave at once. */
+    private fun sight(v: View, on: Boolean) {
+        val to = if (on) View.VISIBLE else View.GONE
+        if (v.visibility == to) return
+        v.visibility = to
+        v.animate().cancel()
+        v.alpha = if (on && open > 0.6f) 0f else 1f
+        if (v.alpha < 1f) v.animate().alpha(1f).setDuration(180).start()
+    }
+
+    /** One row of apps, each on what [back] gives for it. */
+    private fun line(list: List<App>, back: (App) -> GradientDrawable?) = LinearLayout(context).apply {
+        clipChildren = false
+        list.forEach { app ->
+            val f = frames.getOrPut(app.id) { host.frame(app) }
+            (f.parent as? ViewGroup)?.removeView(f)
+            f.background = back(app)
+            addView(f, LayoutParams(0, MATCH_PARENT, 1f))
+        }
+        repeat(Leaves.COLUMNS - list.size) { addView(View(context), LayoutParams(0, 1, 1f)) }
+    }
+
     /** The best is lowest, right above the box; what is less likely stacks up from there. */
     private fun show(q: String, list: List<App>, answer: Search.Answer?, hits: List<Hit>) {
         found.removeAllViews()
@@ -381,20 +587,10 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
             addView(words(answer.text, 28f, Color.WHITE, Face.bold))
             setOnClickListener { host.copy(answer.text) }
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(8), 0, dp(8), dp(10)) })
-        if (q.isNotEmpty() && list.isEmpty() && answer == null && hits.isEmpty()) found.addView(words("Nothing here for “$q”. Look elsewhere:", 14f, 0x99FFFFFF.toInt()), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.setMargins(dp(12), 0, 0, dp(10)) })
-        if (list.isNotEmpty() && q.isEmpty()) found.addView(words("Suggestions", 13f, 0x99FFFFFF.toInt()), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.setMargins(dp(12), 0, 0, dp(8)) })
+        if (list.isEmpty() && answer == null && hits.isEmpty()) found.addView(words("Nothing here for “$q”. Look elsewhere:", 14f, 0x99FFFFFF.toInt()), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.setMargins(dp(12), 0, 0, dp(10)) })
         // The row with the best match is the lower one.
-        list.chunked(Leaves.COLUMNS).reversed().forEach { line ->
-            found.addView(LinearLayout(context).apply {
-                clipChildren = false
-                line.forEach { app ->
-                    val f = frames.getOrPut(app.id) { host.frame(app) }
-                    (f.parent as? ViewGroup)?.removeView(f)
-                    f.background = if (q.isNotEmpty() && answer == null && app === list[0]) GradientDrawable().apply { setColor(0x2EFFFFFF); cornerRadius = 20 * unit } else null
-                    addView(f, LayoutParams(0, MATCH_PARENT, 1f))
-                }
-                repeat(Leaves.COLUMNS - line.size) { addView(View(context), LayoutParams(0, 1, 1f)) }
-            }, LayoutParams(MATCH_PARENT, dp(94)))
+        list.chunked(Leaves.COLUMNS).reversed().forEach { some ->
+            found.addView(line(some) { if (answer == null && it === list[0]) GradientDrawable().apply { setColor(0x2EFFFFFF); cornerRadius = 20 * unit } else null }, LayoutParams(MATCH_PARENT, dp(94)))
         }
         results.post { results.scrollTo(0, found.height) }
     }
@@ -433,5 +629,11 @@ class Drawer(context: Context, private val apps: List<App>, height: Int, private
     override fun onDetachedFromWindow() {
         removeCallbacks(undim)
         super.onDetachedFromWindow()
+    }
+
+    private companion object {
+        const val MARKS = 34
+        const val SHELF = 44
+        const val BOX = 50
     }
 }
