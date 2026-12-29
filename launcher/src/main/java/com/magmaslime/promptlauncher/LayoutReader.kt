@@ -49,7 +49,7 @@ class LayoutReader(private val known: Set<String>?) {
     }
 
     private fun page(p: JSONObject, where: String): Page {
-        var page = Page(p.optInt("cols", 4).coerceIn(2, 12), p.optInt("rows", 7).coerceIn(3, 20), emptyList())
+        var page = Page(p.optInt("cols", 4).coerceIn(Layout.COLS), p.optInt("rows", 7).coerceIn(Layout.ROWS), emptyList())
         for ((i, o) in p.optJSONArray("items").objects()) {
             val at = "$where.items[$i]"
             val item = item(o, page, at)?.let { placed(it, page, at) } ?: continue

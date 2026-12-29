@@ -80,6 +80,14 @@ class EditTest {
             assertEquals(Edit.apps(start), Edit.apps(g))
             g.pages.forEach(::assertSound)
         }
+        // The other pages change by as much as the first. One with a row more keeps it, and what is in it.
+        val tall = start.copy(pages = start.pages + Page(4, 7, listOf(Item("controls", 0, 6, 4, 1))))
+        assertEquals(listOf(5 to 6, 5 to 6, 5 to 7), Edit.regrid(tall, 5, 6)!!.pages.map { it.cols to it.rows })
+        assertEquals(listOf(Item("controls", 0, 6, 5, 1)), Edit.regrid(tall, 5, 6)!!.pages[2].items)
+        assertEquals(listOf(Item("controls", 0, 7, 4, 1)), Edit.regrid(tall, 4, 7)!!.pages[2].items.map { it.copy(y = it.y + 1) })
+        // What moves on to a new page with a smaller grid still fits into it.
+        val wide = Layout(Theme(), listOf(Page(6, 4, listOf(Item("weather", 0, 0, 6, 4))), Page(3, 4, listOf(Item("photo", 0, 0, 3, 4)))), emptyList(), emptyMap())
+        Edit.add(wide, Item("calendar", 0, 0, 6, 3), 0)!!.pages.forEach(::assertSound)
     }
 
     @Test fun suggestsFrequentRecentAndTimely() {

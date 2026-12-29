@@ -140,6 +140,15 @@ class SettingsTest : HomeTest() {
     @Test fun settingsChangeTheScreen() {
         more("Settings")
         shot("10-settings")
+        val before = saved().pages
+        press("Less Rows")
+        assertEquals(before.map { it.rows - 1 }, saved().pages.take(before.size).map { it.rows })
+        press("Names under icons")
+        press("Names under icons")
+        press("More Columns")
+        press("More Rows")
+        press("Less Columns")
+        assertEquals("trying out grids moved things for good", before, saved().pages)
         press("More Columns")
         assertEquals(5, saved().pages[0].cols)
         press("Names under icons")

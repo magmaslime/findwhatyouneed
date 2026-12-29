@@ -147,8 +147,8 @@ object Edit {
             return l.copy(pages = l.pages.mapIndexed { j, p -> if (j == i) p.copy(items = p.items + spot) else p })
         }
         if (l.pages.size >= Layout.PAGES) return null
-        val more = newPage(l)
-        return more.copy(pages = more.pages.dropLast(1) + more.pages.last().let { it.copy(items = listOf(item.copy(x = 0, y = 0))) })
+        val last = l.pages.last()
+        return l.copy(pages = l.pages + last.copy(items = listOf(item.copy(x = 0, y = 0, w = minOf(item.w, last.cols), h = minOf(item.h, last.rows)))))
     }
 
     /** Everything directly on the home screen, in the dock or in a folder. */
@@ -184,16 +184,21 @@ object Edit {
         })
     }
 
-    /** Gives every page a new grid. What no longer fits moves to the nearest gap, or on to later pages. */
+    /**
+     * Gives the first page a new grid and changes the others by as much, so one with a row more keeps it.
+     * What no longer fits moves to the nearest gap, or on to later pages.
+     */
     fun regrid(l: Layout, cols: Int, rows: Int): Layout? {
+        val (oldCols, oldRows) = l.pages[0]
+        if (cols == oldCols && rows == oldRows) return l
         val left = mutableListOf<Pair<Int, Item>>()
         val pages = l.pages.mapIndexed { n, p ->
-            var now = Page(cols, rows, emptyList())
+            var now = Page((p.cols + cols - oldCols).coerceIn(Layout.COLS), (p.rows + rows - oldRows).coerceIn(Layout.ROWS), emptyList())
             // Big things first; they are hardest to place.
             for (i in p.items.sortedByDescending { it.w * it.h }) {
-                val w = if (i.w == p.cols && i.type != "app") cols else minOf(i.w, cols)
-                val h = minOf(i.h, rows)
-                val fit = i.copy(w = w, h = h, x = i.x.coerceIn(0, cols - w), y = i.y.coerceIn(0, rows - h))
+                val w = if (i.w == p.cols && i.type != "app") now.cols else minOf(i.w, now.cols)
+                val h = minOf(i.h, now.rows)
+                val fit = i.copy(w = w, h = h, x = i.x.coerceIn(0, now.cols - w), y = i.y.coerceIn(0, now.rows - h))
                 val spot = nearest(now, fit)
                 if (spot == null) left += n to fit else now = now.copy(items = now.items + spot)
             }

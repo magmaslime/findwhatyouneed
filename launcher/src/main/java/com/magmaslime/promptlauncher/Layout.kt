@@ -127,9 +127,11 @@ data class Layout(
         val FONTS = setOf("sans", "light", "condensed", "serif", "mono")
         val SHAPES = setOf("original", "circle", "rounded", "square")
 
-        /** The most there can be. Dragging apps by hand fills the dock only up to [Edit.DOCK_SIZE]. */
+        /** How much there can be. Dragging apps by hand fills the dock only up to [Edit.DOCK_SIZE]. */
         const val PAGES = 8
         const val DOCK = 7
+        val COLS = 2..12
+        val ROWS = 3..20
 
         /** See [LayoutReader]. */
         fun parse(json: JSONObject, known: Set<String>?): Parsed = LayoutReader(known).read(json)

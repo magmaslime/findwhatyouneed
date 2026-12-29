@@ -22,6 +22,14 @@ fun HomeActivity.settings() {
         fill()
     }
     fun theme(new: Theme) = change(screen.copy(theme = new))
+    // Every grid is made from how it was before the first one tried, so stepping back puts everything back in its place.
+    var before = screen.pages
+    var tried = before
+    fun grid(cols: Int, rows: Int) {
+        if (screen.pages != tried) before = screen.pages
+        change(Edit.regrid(screen.copy(pages = before), cols, rows))
+        tried = screen.pages
+    }
     /** A row that goes from [least] to [most], [by] at a time. */
     fun step(title: String, now: Int, least: Int, most: Int, by: Int = 1, sign: String = "", set: (Int) -> Unit) =
         rows.stepper(title, "$now$sign", if (now > least) ({ set(now - by) }) else null, if (now < most) ({ set(now + by) }) else null)
@@ -37,8 +45,8 @@ fun HomeActivity.settings() {
         rows.section("Look")
         val t = screen.theme
         val (cols, high) = screen.pages[0]
-        step("Columns", cols, 3, 7) { change(Edit.regrid(screen, it, high)) }
-        step("Rows", high, 4, 10) { change(Edit.regrid(screen, cols, it)) }
+        step("Columns", cols, 3, 7) { grid(it, high) }
+        step("Rows", high, 4, 10) { grid(cols, it) }
         step("Icon size", (t.iconSize * 100).roundToInt(), 60, 160, by = 10, sign = "%") { theme(t.copy(iconSize = it / 100.0)) }
         rows.toggle("Names under icons", t.labels) { theme(t.copy(labels = !t.labels)) }
         choice("Icon shape", listOf("rounded" to "iPhone", "circle" to "Circle", "square" to "Square", "original" to "As made"), t.iconShape) { theme(t.copy(iconShape = it)) }
