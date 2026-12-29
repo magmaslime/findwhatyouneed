@@ -6,7 +6,7 @@ import org.json.JSONObject
 
 /** Other home screens for other parts of the day. Each is a whole layout of its own; the everyday one has the id "". */
 object Focus {
-    class Mode(val id: String, val name: String, val icon: Int, val plan: Plan)
+    class Mode(val id: String, val name: String, val note: String, val icon: Int, val plan: Plan)
 
     /** When a mode comes on by itself. Times are minutes after midnight, days 1 (Monday) to 7. */
     data class Plan(val on: Boolean, val from: Int, val to: Int, val days: Set<Int>) {
@@ -28,9 +28,12 @@ object Focus {
     }
 
     val MODES = listOf(
-        Mode("work", "Work", R.drawable.ic_work, Plan(false, 9 * 60, 17 * 60, (1..5).toSet())),
-        Mode("night", "Night", R.drawable.ic_night, Plan(false, 22 * 60 + 30, 6 * 60 + 30, (1..7).toSet())),
+        Mode("work", "Work", "A calendar and your work apps.", R.drawable.ic_work, Plan(false, 9 * 60, 17 * 60, (1..5).toSet())),
+        Mode("night", "Night", "Dark and grey, with only a few apps.", R.drawable.ic_night, Plan(false, 22 * 60 + 30, 6 * 60 + 30, (1..7).toSet())),
     )
+
+    /** Every screen there is, the everyday one first. */
+    val IDS = listOf("") + MODES.map { it.id }
 
     fun mode(id: String) = MODES.firstOrNull { it.id == id }
     fun name(id: String) = mode(id)?.name ?: "Everyday"

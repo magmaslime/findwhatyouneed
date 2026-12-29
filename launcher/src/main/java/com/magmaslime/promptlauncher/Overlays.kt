@@ -22,10 +22,12 @@ import android.widget.ListView
 import android.widget.ScrollView
 import kotlin.math.abs
 
-/** Something in front of the home screen that closes when tapped outside. [onMove] hears how far open it is, 0 to 1. */
+/** Something in front of the home screen that closes when tapped outside. */
 @SuppressLint("ViewConstructor")
-abstract class Overlay(context: Context, damping: Float, private val onMove: (Float) -> Unit, private val onGone: () -> Unit) : FrameLayout(context) {
+abstract class Overlay(context: Context, damping: Float) : FrameLayout(context) {
     private var gone = false
+    private var onMove: (Float) -> Unit = {}
+    private var onGone: () -> Unit = {}
     private val open = Spring(0f, 0.36f, damping) { place(it); onMove(it) }
 
     init {
@@ -34,7 +36,10 @@ abstract class Overlay(context: Context, damping: Float, private val onMove: (Fl
 
     protected abstract fun place(at: Float)
 
-    fun show(parent: ViewGroup) {
+    /** [onMove] hears how far open it is, 0 to 1, and [onGone] that it is about to close. */
+    fun show(parent: ViewGroup, onMove: (Float) -> Unit, onGone: () -> Unit) {
+        this.onMove = onMove
+        this.onGone = onGone
         parent.addView(this, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         place(0f)
         open.animateTo(1f)
@@ -68,10 +73,7 @@ class Choice(val text: String, val icon: Int, val danger: Boolean = false, val a
 
 /** A menu that grows out of the thing that was held, which stays visible above the blur. */
 @SuppressLint("ViewConstructor")
-class PopMenu(
-    context: Context, private val anchor: RectF, picture: Bitmap?, private val safe: Rect, choices: List<Choice>,
-    onMove: (Float) -> Unit, onGone: () -> Unit,
-) : Overlay(context, 0.78f, onMove, onGone) {
+class PopMenu(context: Context, private val anchor: RectF, picture: Bitmap?, private val safe: Rect, choices: List<Choice>) : Overlay(context, 0.78f) {
     private val card = LinearLayout(context)
     private val held = ImageView(context)
 
@@ -128,7 +130,7 @@ class PopMenu(
 
 /** A panel that rises from the bottom. */
 @SuppressLint("ViewConstructor")
-class Sheet(context: Context, title: String, bottom: Int, content: View, done: (() -> Unit)?, onMove: (Float) -> Unit, onGone: () -> Unit) : Overlay(context, 0.9f, onMove, onGone) {
+class Sheet(context: Context, title: String, bottom: Int, content: View, done: (() -> Unit)?) : Overlay(context, 0.9f) {
     private val panel = LinearLayout(context)
     private val body: ViewGroup
     private val tall = resources.displayMetrics.heightPixels * 0.8f

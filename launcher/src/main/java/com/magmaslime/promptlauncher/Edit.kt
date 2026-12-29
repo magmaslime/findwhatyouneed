@@ -10,6 +10,9 @@ sealed interface Place {
     object New : Place
 }
 
+/** What is at [at], if anything still is. */
+operator fun Layout.get(at: Place.Cell): Item? = pages.getOrNull(at.page)?.items?.getOrNull(at.index)
+
 /** Every change made by hand. Each returns the new layout, or null if it can't be done. */
 object Edit {
     const val DOCK_SIZE = 5
@@ -18,7 +21,7 @@ object Edit {
     /** A layout with gaps, so indexes stay valid until the change is finished. */
     private class Draft(private val l: Layout) {
         val pages = l.pages.map { it.items.toMutableList<Item?>() }
-        var dock = l.dock.toMutableList<String?>()
+        val dock = l.dock.toMutableList<String?>()
 
         fun take(from: Place) {
             when (from) {
@@ -118,13 +121,25 @@ object Edit {
         })
     }
 
-    fun rename(l: Layout, page: Int, index: Int, name: String) = replace(l, page, index, l.pages[page].items[index].copy(text = name))
+    fun replace(l: Layout, at: Place.Cell, new: Item) = l.copy(
+        pages = l.pages.mapIndexed { i, p -> if (i != at.page) p else p.copy(items = p.items.mapIndexed { j, o -> if (j == at.index) new else o }) },
+    )
+
+    /** Where [item] is by now. Things can move while something about them is still being chosen. */
+    fun find(l: Layout, item: Item): Place.Cell? {
+        l.pages.forEachIndexed { i, p -> p.items.indexOf(item).let { if (it >= 0) return Place.Cell(i, it) } }
+        return null
+    }
 
     fun resize(l: Layout, at: Place.Cell, w: Int, h: Int): Layout? {
         val item = l.pages[at.page].items[at.index]
         if (w < 1 || h < 1) return null
         return toCell(l, at, item.copy(w = w, h = h), at.page, item.x, item.y)
     }
+
+    /** Makes a folder [side] wide and high where it is, or moves it to where that fits. */
+    fun sizeFolder(l: Layout, at: Place.Cell, side: Int): Layout? =
+        resize(l, at, side, side) ?: add(remove(l, at), l.pages[at.page].items[at.index].copy(w = side, h = side), at.page)
 
     /** Adds to the first gap from [page] on, making a new page if everything is full. Null once no page can be added. */
     fun add(l: Layout, item: Item, page: Int): Layout? {
@@ -155,7 +170,7 @@ object Edit {
                 })
             },
         )
-        for (id in wanted - apps(l)) new = add(new, Item("app", 0, 0, 1, 1, app = id), page) ?: return null
+        for (id in wanted - apps(l)) new = add(new, Item.app(id), page) ?: return null
         return new
     }
 
@@ -194,8 +209,4 @@ object Edit {
 
     /** Pages left empty after editing disappear. */
     fun tidy(l: Layout) = l.copy(pages = l.pages.filter { it.items.isNotEmpty() }.ifEmpty { l.pages.take(1) })
-
-    private fun replace(l: Layout, page: Int, index: Int, item: Item) = l.copy(
-        pages = l.pages.mapIndexed { i, p -> if (i == page) p.copy(items = p.items.mapIndexed { j, o -> if (j == index) item else o }) else p },
-    )
 }

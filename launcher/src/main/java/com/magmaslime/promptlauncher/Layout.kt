@@ -42,6 +42,21 @@ data class Item(
     val cards: List<String> = emptyList(),
 ) {
     fun overlaps(o: Item) = x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h
+
+    /** Stays the same when an item moves or changes size, so that it can be seen travelling. */
+    fun identity() = when (type) {
+        "app" -> "app:$app"
+        "folder", "text", "photo", "countdown" -> "$type:$text"
+        "stack" -> "stack:$cards"
+        "widget" -> "widget:$widget"
+        "shortcut" -> "shortcut:$shortcut"
+        else -> type
+    }
+
+    companion object {
+        /** A single app that has no place yet. */
+        fun app(id: String) = Item("app", 0, 0, 1, 1, app = id)
+    }
 }
 
 data class Page(val cols: Int, val rows: Int, val items: List<Item>) {

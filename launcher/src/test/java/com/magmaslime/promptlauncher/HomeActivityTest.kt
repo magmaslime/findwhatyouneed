@@ -286,6 +286,9 @@ class HomeActivityTest {
         app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", json))
         more("Paste a Layout")
         press("Done")
+        // Colours fade into each other only while they are drawn, which nothing does here.
+        window.draw(Canvas(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)))
+        settle()
     }
 
     private fun press(name: String) {
@@ -831,6 +834,27 @@ class HomeActivityTest {
         assertNotNull(described("Finish folder"))
     }
 
+    @Test fun anEmptiedFolderClosesAndLeavesTheNextOneAlone() {
+        val folders = listOf(Item("folder", 0, 0, 1, 1, text = "One", apps = listOf("app.chess")), Item("folder", 1, 0, 1, 1, text = "Two", apps = listOf("app.mail", "app.maps")))
+        store().save(Layout(Theme(iconShape = "rounded"), listOf(Page(4, 6, folders)), emptyList(), emptyMap()), null)
+        controller.destroy()
+        launch()
+        keyboard(0)
+        press("One")
+        assertEquals("an open folder reaches under the bar at the bottom", (24 * root.unit).toInt(), find { it is OpenFolder }!!.paddingBottom)
+        val grid = find { it is FolderGrid } as FolderGrid
+        val o = grid.inWindow()
+        touch(o.left + o.width() * 0.9f, o.top + o.height() * 0.9f, hold = 700)
+        settle()
+        val (x, y) = (find(grid) { it.contentDescription == "Chess" }!!.parent as FrameLayout).badgeCentre()!!
+        touch(x, y)
+        settle()
+        assertNull("nothing is left to show", find { it is FolderGrid })
+        assertEquals(folders.drop(1), items())
+        press("Undo")
+        assertEquals(folders, items())
+    }
+
     @Test fun newWidgetsStacksAndBigFolders() {
         val all = names.map { "app.${it.lowercase()}" }
         val start = Layout(
@@ -880,9 +904,9 @@ class HomeActivityTest {
         val real = System.getenv("LAYOUT")?.let { File(it, "wall.png") }?.takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
         for ((name, picture) in listOfNotNull("made" to b, real?.let { "real" to it })) {
             ShadowToast.reset()
-            val dialog = home.fit(picture)
+            val dialog = home.paper.fit(picture)
             settle()
-            val gap = home.gap()
+            val gap = home.paper.gap()
             val decor = dialog.window!!.decorView
             System.getenv("SCREENSHOTS")?.let { f ->
                 val s = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
@@ -906,7 +930,7 @@ class HomeActivityTest {
         val busy = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
         for (x in 0 until 300) for (y in 0 until 300) busy.setPixel(x, y, Color.rgb(x * 255 / 300, y * 255 / 300, (x * y) % 255))
         assertNull(Fit.find(busy).box)
-        home.fit(busy).dismiss()
+        home.paper.fit(busy).dismiss()
     }
 
     @Test fun focusHasItsOwnScreen() {
@@ -1169,7 +1193,7 @@ class HomeActivityTest {
         assertEquals("android.provider.action.PICK_IMAGES", shadowOf(home).nextStartedActivityForResult.intent.action)
         Live.file(app).delete()
         while (shadowOf(app).nextStartedActivity != null) Unit // the picker was looked at above
-        val dialog = home.fit(Cats.drawing(1080, 1920), live = true)
+        val dialog = home.paper.fit(Cats.drawing(1080, 1920), live = true)
         settle()
         val button = find(dialog.window!!.decorView) { it is TextView && it.text.toString() == "Bring to Life" }!!
         button.performClick()

@@ -1,13 +1,20 @@
 package com.magmaslime.promptlauncher
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -249,4 +256,49 @@ private class Week(context: Context) : View(context) {
         }
         contentDescription = all.mapIndexed { i, d -> "${if (i == 0) "Today" else d.name} ${Weather.words(d.code)}, high ${d.high}°, low ${d.low}°" }.joinToString(". ")
     }
+}
+
+// ---- its sheet
+
+fun HomeActivity.weatherSheet() {
+    Weather.opened(this)
+    val panel = Forecast(this, object : Forecast.Does {
+        override fun follow(on: Boolean) {
+            if (!on || Where.allowed(this@weatherSheet)) return Weather.follow(this@weatherSheet, on)
+            Weather.wanted(this@weatherSheet)
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), Request.PLACE)
+        }
+
+        override fun chooseCity() = this@weatherSheet.chooseCity()
+        override fun switchLocationOn() = this@weatherSheet.switchLocationOn()
+        override fun source() { visit("https://open-meteo.com/") }
+    })
+    val title = sheet("Weather", panel).heading.oneLine()
+    title.compoundDrawablePadding = dp(8)
+    panel.titled = { name, here, doing ->
+        title.text = if (doing.isEmpty()) name else SpannableStringBuilder("$name   $doing").apply {
+            for (span in listOf(RelativeSizeSpan(0.7f), ForegroundColorSpan(Dark.FAINT))) setSpan(span, name.length, length, 0)
+        }
+        title.setCompoundDrawablesRelative(if (here) getDrawable(R.drawable.ic_here)!!.apply { setBounds(0, 0, dp(18), dp(18)) } else null, null, null, null)
+    }
+}
+
+private fun HomeActivity.switchLocationOn() { startSafely(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+
+private fun HomeActivity.chooseCity() = question(
+    "Weather for which city?", "Save", "You can add a region or country, like Paris, Texas. Only the city is sent to Open-Meteo.com.",
+    { setText(Weather.city(context)); selectAll() },
+) { city ->
+    if (city.isNotEmpty()) Weather.look(city) { spot, trouble -> if (spot != null) Weather.choose(this, city, spot) else toast(trouble) }
+}
+
+/** Whether the weather may follow the phone has been answered. [never] is a no that Android won't let anyone ask about again. */
+fun HomeActivity.locationAnswered(yes: Boolean, never: Boolean) {
+    Weather.asked(this)
+    if (yes) {
+        Weather.follow(this, true)
+        if (!Where.on(this)) AlertDialog.Builder(this).setMessage("The phone’s location is off. Once it is on, the weather follows you.")
+            .setPositiveButton("Switch on") { _, _ -> switchLocationOn() }.setNegativeButton("Not now", null).show()
+    } else if (never) AlertDialog.Builder(this).setMessage("Location isn’t allowed yet. In App info, tap Permissions, then Location, then “Allow only while using the app”.")
+        .setPositiveButton("App info") { _, _ -> openAppInfo() }.setNegativeButton("Cancel", null).show()
 }

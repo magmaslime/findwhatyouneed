@@ -111,6 +111,11 @@ fun Context.startSafely(i: Intent) = try {
     false
 }
 
+/** Opens whatever shows [address]: a web page, a day in the calendar, a place on the map. */
+fun Context.visit(address: String) = startSafely(Intent(Intent.ACTION_VIEW, Uri.parse(address)))
+
+fun Context.openCalendar(at: Long = System.currentTimeMillis()) = visit("content://com.android.calendar/time/$at")
+
 fun Context.openAppInfo() = startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
 
 fun Context.toClipboard(what: String, words: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(what, words))

@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.FrameMetrics
 import android.view.Gravity
@@ -14,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.Window
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import kotlin.math.roundToInt
 
@@ -189,5 +191,96 @@ class Meter(private val activity: Activity, private val position: () -> Float, p
     private companion object {
         const val BARS = 48
         const val KEEP = 1200
+    }
+}
+
+/** Moves the home screen by itself for a few seconds while a [Meter] watches. */
+class Trial(private val home: HomeActivity) {
+    private var meter: Meter? = null
+    private var steps: List<Runnable> = emptyList()
+    val running get() = meter != null
+
+    fun start() {
+        home.showing?.dismiss(atOnce = true)
+        if (home.editing) home.edit(false)
+        steps.forEach { home.main.removeCallbacks(it) }
+        val m = meter ?: Meter(home, { home.scroll.value + home.allApps.spring.value + (home.folder?.spring?.value ?: 0f) }, ::start, ::stop).also {
+            meter = it
+            val top = home.insets.top + home.dp(8)
+            home.root.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP).also { l -> l.setMargins(home.dp(16), top, home.dp(16), 0) })
+        }
+        m.begin()
+        // There and back, over and over.
+        val pages = home.views.size > 1
+        val moves = (0 until 8).map { i ->
+            500L + i * 600 to Runnable { if (pages) home.goTo((i + 1) % 2) else if (i % 2 == 0) home.allApps.open() else home.allApps.close() }
+        }
+        val list = moves + listOf(
+            // The first swipe only wakes the screen up to full speed.
+            1050L to Runnable { m.clear() },
+            5400L to Runnable { home.allApps.open() }, 6200L to Runnable { home.allApps.close() },
+            7000L to Runnable { m.done() },
+        )
+        steps = list.map { it.second }
+        list.forEach { (at, step) -> home.main.postDelayed(step, at) }
+    }
+
+    fun stop() {
+        steps.forEach { home.main.removeCallbacks(it) }
+        steps = emptyList()
+        meter?.let { home.root.removeView(it) }
+        meter = null
+    }
+}
+
+/**
+ * Asks for the screen's highest refresh rate, such as 120 Hz, or leaves it to the phone.
+ * It is only asked for around touches and motion: a still picture at 120 Hz looks the same and costs battery.
+ */
+class Rate(private val activity: Activity, private val moving: () -> Boolean) {
+    private val main = Handler(Looper.getMainLooper())
+    private var fast = false
+    private var last = 0L
+    private val calm = object : Runnable {
+        override fun run() {
+            if (moving() || SystemClock.uptimeMillis() - last < REST - 100) main.postDelayed(this, REST) else ask(false)
+        }
+    }
+
+    /** Something moves, or is about to. */
+    fun hurry() {
+        last = SystemClock.uptimeMillis()
+        main.removeCallbacks(calm)
+        main.postDelayed(calm, REST)
+        ask(true)
+    }
+
+    fun rest() {
+        main.removeCallbacks(calm)
+        ask(false)
+    }
+
+    /** The screen may have another resolution by now, which has modes of its own. */
+    fun askAgain() {
+        fast = false
+        hurry()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun ask(now: Boolean) {
+        if (now == fast) return
+        val display = activity.windowManager.defaultDisplay ?: return
+        val mode = display.mode
+        val best = display.supportedModes.filter { it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight }.maxByOrNull { it.refreshRate } ?: return
+        fast = now
+        activity.window.attributes = activity.window.attributes.apply {
+            preferredDisplayModeId = if (now) best.modeId else 0
+            preferredRefreshRate = if (now) best.refreshRate else 0f
+        }
+    }
+
+    private companion object {
+        /** How long after the last movement the screen may slow down, in milliseconds. */
+        const val REST = 3000L
     }
 }

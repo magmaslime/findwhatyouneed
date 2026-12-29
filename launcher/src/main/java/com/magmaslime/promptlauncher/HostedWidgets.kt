@@ -65,7 +65,7 @@ class HostedWidgets(private val activity: Activity, private val onReady: (Item) 
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pending)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
             @Suppress("DEPRECATION")
-            if (quietly { activity.startActivityForResult(ask, BIND) } == null) cancel()
+            if (quietly { activity.startActivityForResult(ask, Request.BIND) } == null) cancel()
         }
     }
 
@@ -75,7 +75,7 @@ class HostedWidgets(private val activity: Activity, private val onReady: (Item) 
             info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL != 0
         if (info.configure == null || optional) return finish()
         // Some set-up screens refuse to open; the widget usually works without.
-        quietly { host.startAppWidgetConfigureActivityForResult(activity, pending, 0, CONFIGURE, null) } ?: finish()
+        quietly { host.startAppWidgetConfigureActivityForResult(activity, pending, 0, Request.CONFIGURE, null) } ?: finish()
     }
 
     private fun finish() {
@@ -93,9 +93,9 @@ class HostedWidgets(private val activity: Activity, private val onReady: (Item) 
 
     /** True if [request] was one of ours. */
     fun result(request: Int, result: Int): Boolean {
-        if (request != BIND && request != CONFIGURE) return false
+        if (request != Request.BIND && request != Request.CONFIGURE) return false
         if (pending == 0) return true
-        if (result != Activity.RESULT_OK) cancel() else if (request == BIND) configure() else finish()
+        if (result != Activity.RESULT_OK) cancel() else if (request == Request.BIND) configure() else finish()
         return true
     }
 
@@ -104,10 +104,5 @@ class HostedWidgets(private val activity: Activity, private val onReady: (Item) 
         action()
     } catch (_: Exception) {
         null
-    }
-
-    private companion object {
-        const val BIND = 2
-        const val CONFIGURE = 3
     }
 }
