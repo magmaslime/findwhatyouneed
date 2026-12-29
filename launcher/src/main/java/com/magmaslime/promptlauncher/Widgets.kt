@@ -326,7 +326,7 @@ class WeatherLine(context: Context, private val ink: Int) : View(context) {
         val next = maxOf(small * 0.66f, 11 * unit)
         val second = first + next * 1.65f
         val low = second + next * 0.3f > height
-        val more = if (Weather.hint(context)) "Tap to use your location" else n.line(context)
+        val more = if (Weather.hint(context)) "Tap to use your location" else if (Weather.waited(context) && Weather.finding(context)) "Finding out where you are…" else Weather.astray?.words ?: n.line(context)
         contentDescription = "$degrees ${n.words}, ${n.city}. $more"
         // On a clock one row high there is only room for one line.
         val words = if (low) "${n.words}  ·  ${n.city}" else n.words
@@ -387,7 +387,7 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
             return
         }
         text(n.words, 0.085f, 0.77f)
-        text(n.stale ?: "H ${n.high}°  L ${n.low}°", 0.085f, 0.88f)
+        text(Weather.astray?.words ?: n.stale ?: "H ${n.high}°  L ${n.low}°", 0.085f, 0.88f)
         Sky.draw(canvas, n.code, n.day, s * 0.76f, s * 0.42f, s * 0.28f)
     }
 
@@ -413,7 +413,7 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
         text("${n.degrees}°", pad, pad + 54 * u, 42f, Paint.Align.LEFT, Face.light)
         Sky.draw(canvas, n.code, n.day, w - pad - 19 * u, pad + 13 * u, 38 * u)
         text(n.words, w - pad, pad + 51 * u, 14f, Paint.Align.RIGHT)
-        text(n.stale ?: "H ${n.high}°  L ${n.low}°", w - pad, pad + 68 * u, 13f, Paint.Align.RIGHT)
+        text(Weather.astray?.words ?: n.stale ?: "H ${n.high}°  L ${n.low}°", w - pad, pad + 68 * u, 13f, Paint.Align.RIGHT)
         val days = n.days.take(5)
         paint.color = 0x2EFFFFFF
         if (days.isNotEmpty()) canvas.drawRect(pad, h - pad - 73 * u, w - pad, h - pad - 72 * u, paint)

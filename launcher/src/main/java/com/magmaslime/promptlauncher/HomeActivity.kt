@@ -211,7 +211,10 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     override fun onWindowFocusChanged(has: Boolean) {
         super.onWindowFocusChanged(has)
-        if (has) stray()
+        main.removeCallbacks(askWhere)
+        if (!has) return
+        stray()
+        main.postDelayed(askWhere, 1200)
     }
 
     override fun onResume() {
@@ -231,11 +234,22 @@ class HomeActivity : Activity(), Blocks.Actions {
         freshen()
     }
 
+    private fun showsWeather() = screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" || it.type == "brief" || "weather" in it.cards || "brief" in it.cards } }
+
+    /** Weather for somewhere else is worth little, so whether it may follow the phone is asked once, as soon as nothing else is going on. */
+    private val askWhere = object : Runnable {
+        override fun run() {
+            if (!showsWeather() || !Weather.unasked(this@HomeActivity) || !isDefault()) return
+            val busy = touching || editing || showing != null || folder != null || drawerOpen.value != 0f
+            if (busy) main.postDelayed(this, 1200) else requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), WHERE_REQUEST)
+        }
+    }
+
     private val again = Runnable { freshen() }
 
     private fun freshen() {
         main.removeCallbacks(again)
-        if (screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" || it.type == "brief" || "weather" in it.cards || "brief" in it.cards } }) {
+        if (showsWeather()) {
             Weather.refresh(this)
             // Time moves on also while home stays in front.
             main.postDelayed(again, 600_000)
@@ -559,9 +573,19 @@ class HomeActivity : Activity(), Blocks.Actions {
             if (results[0] != PackageManager.PERMISSION_GRANTED && !shouldShowRequestPermissionRationale(names[0])) toast("You can allow contacts in App info, under Permissions")
             return
         }
-        if (request == PLACE_REQUEST && results.isNotEmpty()) {
-            if (results[0] == PackageManager.PERMISSION_GRANTED) Weather.follow(this, true)
-            else if (!shouldShowRequestPermissionRationale(names[0])) toast("You can allow location in App info, under Permissions")
+        // Nothing is known if the question was interrupted. Then it comes again another time.
+        if ((request == PLACE_REQUEST || request == WHERE_REQUEST) && results.isNotEmpty()) {
+            Weather.asked(this)
+            if (results[0] == PackageManager.PERMISSION_GRANTED) {
+                Weather.follow(this, true)
+                if (!Where.on(this)) AlertDialog.Builder(this).setMessage("The phone’s location is off. Once it is on, the weather follows you.")
+                    .setPositiveButton("Switch on") { _, _ -> switchLocationOn() }.setNegativeButton("Not now", null).show()
+            } else if (request == PLACE_REQUEST && !shouldShowRequestPermissionRationale(names[0])) {
+                // After two refusals Android doesn't show its question any more.
+                AlertDialog.Builder(this).setMessage("Location isn’t allowed yet. In App info, tap Permissions, then Location, then “Allow only while using the app”.")
+                    .setPositiveButton("App info") { _, _ -> startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))) }
+                    .setNegativeButton("Cancel", null).show()
+            }
             return
         }
         if (request != CALENDAR_REQUEST || results.isEmpty()) return
@@ -621,12 +645,13 @@ class HomeActivity : Activity(), Blocks.Actions {
         Weather.opened(this)
         val panel = Forecast(this, object : Forecast.Does {
             override fun follow(on: Boolean) {
-                if (!on || Where.allowed(this@HomeActivity)) Weather.follow(this@HomeActivity, on)
-                else requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), PLACE_REQUEST)
+                if (!on || Where.allowed(this@HomeActivity)) return Weather.follow(this@HomeActivity, on)
+                Weather.wanted(this@HomeActivity)
+                requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), PLACE_REQUEST)
             }
 
             override fun chooseCity() = this@HomeActivity.chooseCity()
-            override fun switchLocationOn() { startSafely(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+            override fun switchLocationOn() = this@HomeActivity.switchLocationOn()
             override fun source() { startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://open-meteo.com/"))) }
         })
         val title = sheet("Weather", panel).heading
@@ -640,6 +665,8 @@ class HomeActivity : Activity(), Blocks.Actions {
             title.setCompoundDrawablesRelative(if (here) getDrawable(R.drawable.ic_here)!!.apply { setBounds(0, 0, dp(18), dp(18)) } else null, null, null, null)
         }
     }
+
+    private fun switchLocationOn() { startSafely(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
 
     private fun chooseCity() {
         val field = EditText(this).apply { setText(Weather.city(context)); isSingleLine = true; selectAll() }
@@ -2757,6 +2784,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         const val HOME_REQUEST = 1
         const val PEOPLE_REQUEST = 76
         const val PLACE_REQUEST = 78
+        const val WHERE_REQUEST = 79
 
         /** How long after the last movement the screen may slow down, in milliseconds. */
         const val REST = 3000L

@@ -91,8 +91,12 @@ class HomeActivityTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
 
     @Before fun start() {
-        // Each test's clock starts at zero again, so what the last one noted by it no longer holds.
-        for ((name, value) in listOf("looked" to -300_001L, "failed" to -60_001L)) Weather::class.java.getDeclaredField(name).apply { isAccessible = true }.setLong(null, value)
+        // Each test starts like a new process, with its clock at zero. What a thread of the last one still finds out is dropped.
+        fun kept(name: String) = Weather::class.java.getDeclaredField(name).apply { isAccessible = true }
+        for (name in listOf("saved", "report", "now", "note", "block", "astray")) kept(name).set(null, null)
+        for ((name, value) in listOf("looked" to -300_001L, "failed" to -60_001L)) kept(name).setLong(null, value)
+        for ((name, value) in listOf("turn" to kept("turn").getInt(null) + 1, "asking" to -1)) kept(name).setInt(null, value)
+        kept("waiting").setBoolean(null, false)
         val service = shadowOf(app.getSystemService(LauncherApps::class.java))
         for (n in names) {
             val info = Shadow.newInstanceOf(LauncherActivityInfo::class.java)
@@ -108,6 +112,8 @@ class HomeActivityTest {
         store().preset = Preset.VERSION
         store().upgraded = true
         store().design = 99
+        // Android's question about the place would come in between.
+        Weather.asked(app)
         launch()
     }
 
@@ -1533,7 +1539,9 @@ class HomeActivityTest {
 
     private fun goRight() = touch(window.width * 0.8f, window.height * 0.55f, window.width * 0.2f, window.height * 0.55f)
 
+    /** What was last known of a chosen city, or of [here], which takes Android's permission. */
     private fun weather(city: String, code: Int, answer: String = answer(java.time.LocalDateTime.now(), code), here: Boolean = false) = app.getSharedPreferences("launcher", 0).edit().putString("city", city)
+        .putBoolean("here", here).also { if (here) shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION) }
         .putString("weather", org.json.JSONObject(answer).put("city", city).put("here", here).toString()).putLong("weatherAt", System.currentTimeMillis()).commit()
 
     /** An answer written the way the real service writes it, from [now] on. It is wet in the [wet] hours after the one that is going on. */
@@ -1615,6 +1623,7 @@ class HomeActivityTest {
                     r.path!!.startsWith("/v1/forecast") -> answer()
                     name == "Paris, Texas" -> """{"results":[{"id":4717560,"name":"Paris","latitude":33.66094,"longitude":-95.55551,"country_code":"US","country":"United States","admin1":"Texas"}],"generationtime_ms":0.6}"""
                     name in listOf("Tokyo", "Osaka") -> """{"results":[{"id":1,"name":"$name","latitude":34.69374,"longitude":135.50218,"country_code":"JP","country":"Japan","admin1":"$name"}],"generationtime_ms":0.6}"""
+                    name == "Hachinohe" -> """{"results":[{"id":2130658,"name":"Hachinohe","latitude":40.5,"longitude":141.5,"country_code":"JP","country":"Japan","admin1":"Aomori"}],"generationtime_ms":0.6}"""
                     // Without a match there is no list at all.
                     else -> """{"generationtime_ms":0.3}"""
                 }
@@ -1695,7 +1704,7 @@ class HomeActivityTest {
         visit()
         until("the bad news") { Weather.note != null && !Weather.busy }
         assertEquals("what was known stays", 3, Weather.now!!.code)
-        assertNotNull(text("Couldn’t reach the weather service. Tap to try again."))
+        assertNotNull(text("Couldn’t reach the weather service"))
         val asked = server.requestCount
         assertEquals(4, asked)
         repeat(3) { visit() }
@@ -1704,7 +1713,7 @@ class HomeActivityTest {
         visit()
         until("another try") { !Weather.busy }
         assertEquals(asked + 2, server.requestCount)
-        press("Couldn’t reach the weather service. Tap to try again.")
+        press("Couldn’t reach the weather service")
         until("a try for whoever looks") { !Weather.busy }
         assertEquals(asked + 4, server.requestCount)
         server.shutdown()
@@ -1840,21 +1849,207 @@ class HomeActivityTest {
         server.shutdown()
     }
 
+    /** A city from an older version, while the phone is somewhere else by now. */
+    private fun inTokyoWithHachinohe(): okhttp3.mockwebserver.MockWebServer {
+        val server = service { answer(java.time.LocalDateTime.now(), offset = 32400) }
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
+        weather("Hachinohe", 1)
+        prefs().edit().remove("placeAsked").remove("here").putBoolean("weatherOpened", true).commit()
+        setPlace(35.68124, 139.76712)
+        NamedPlaces.name = "Chiyoda City"
+        relaunchCalm()
+        controller.windowFocusChanged(true)
+        return server
+    }
+
+    @Test fun anOldCityGivesWayToWhereThePhoneIs() {
+        val server = inTokyoWithHachinohe()
+        assertTrue(said(), said().endsWith("Hachinohe. Tap to use your location"))
+        until("Android's question, without anyone having to look for it") { shadowOf(home).lastRequestedPermission != null }
+        val request = shadowOf(home).lastRequestedPermission
+        assertEquals(listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), request.requestedPermissions.toList())
+        // Something else came in between, such as a call.
+        controller.windowFocusChanged(false)
+        home.onRequestPermissionsResult(request.requestCode, emptyArray(), intArrayOf())
+        repeat(4) { settle() }
+        assertTrue("not while something else is in front", shadowOf(home).lastRequestedPermission === request)
+        controller.windowFocusChanged(true)
+        until("the question again") { shadowOf(home).lastRequestedPermission !== request }
+        answerAndroid(true)
+        until("the weather of here") { Weather.now?.city == "Chiyoda City" && !Weather.busy }
+        assertTrue(Weather.now!!.here)
+        assertFalse(said(), said().contains("Hachinohe"))
+        server.shutdown()
+    }
+
+    private fun answerAndroid(yes: Boolean) {
+        val request = shadowOf(home).lastRequestedPermission
+        if (yes) shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        home.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(if (yes) 0 else -1))
+        settle()
+    }
+
+    @Test fun locationIsOfferedFirstToWhoeverHasAnOldCity() {
+        val server = inTokyoWithHachinohe()
+        until("Android's question") { shadowOf(home).lastRequestedPermission != null }
+        answerAndroid(false)
+        assertNull("nobody asked for a lecture", ShadowAlertDialog.getLatestAlertDialog())
+        relaunchCalm()
+        controller.windowFocusChanged(true)
+        repeat(6) { settle() }
+        assertNull("it asks by itself only once", shadowOf(home).lastRequestedPermission)
+        assertTrue(said(), said().endsWith("Hachinohe. Tap to use your location"))
+        shot("30-hint-old")
+
+        tapWeather()
+        shot("30-forecast-old")
+        val row = described("Use my location")!!
+        val seen = android.graphics.Rect()
+        assertTrue("it has to be scrolled to", row.getGlobalVisibleRect(seen) && seen.height() == row.height)
+        assertNotNull(text("Now it stays on Hachinohe wherever you go."))
+        assertFalse("seen once is enough", said().contains("Tap to use"))
+
+        // Refused twice, Android doesn't show its question any more. What helps then is one tap away.
+        press("Use my location")
+        answerAndroid(false)
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        settle()
+        assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(home).nextStartedActivity.action)
+        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        Weather.refresh(app)
+        until("the weather of here, once it was allowed there") { Weather.now?.city == "Chiyoda City" && !Weather.busy }
+        assertTrue(Weather.now!!.here)
+        server.shutdown()
+    }
+
+    @Test fun whoeverAllowedItJustForOnceIsAskedAgain() {
+        val server = inTokyoWithHachinohe()
+        // Switched on in Hachinohe with an earlier version, and "Only this time" has been over since.
+        prefs().edit().putBoolean("here", true).putString("hereSpot", """{"name":"Hachinohe","lat":40.51,"lon":141.49}""").commit()
+        relaunchCalm()
+        controller.windowFocusChanged(true)
+        assertTrue(said(), said().endsWith("Hachinohe. Location isn’t allowed"))
+        until("Android's question") { shadowOf(home).lastRequestedPermission != null }
+        answerAndroid(true)
+        until("the weather of here") { Weather.now?.city == "Chiyoda City" && !Weather.busy }
+        assertTrue(Weather.now!!.here)
+        // The next time it is only said, because nobody likes to be asked every day.
+        shadowOf(app).denyPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        prefs().edit().putLong("hereAt", System.currentTimeMillis() - 4 * 3_600_000).commit()
+        relaunchCalm()
+        controller.windowFocusChanged(true)
+        repeat(6) { settle() }
+        assertNull(shadowOf(home).lastRequestedPermission)
+        assertTrue(said(), said().endsWith("Chiyoda City. Location isn’t allowed"))
+        server.shutdown()
+    }
+
+    @Test fun locationThatIsOffIsSwitchedOnRightAway() {
+        val server = inTokyoWithHachinohe()
+        val phone = shadowOf(app.getSystemService(android.location.LocationManager::class.java))
+        phone.setLocationEnabled(false)
+        // There is no connection either, at first.
+        Weather.forecast = "http://127.0.0.1:1"
+        until("Android's question") { shadowOf(home).lastRequestedPermission != null }
+        answerAndroid(true)
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        settle()
+        assertEquals(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS, shadowOf(home).nextStartedActivity.action)
+        until("the reason") { said().endsWith("Hachinohe. Location is off") && !Weather.busy }
+        assertNotNull(Weather.note)
+        Weather.forecast = base
+        phone.setLocationEnabled(true)
+        setPlace(35.68124, 139.76712)
+        controller.pause().resume()
+        until("the weather of here") { Weather.now?.city == "Chiyoda City" && !Weather.busy }
+        assertFalse(said(), said().contains("Location"))
+        server.shutdown()
+    }
+
+    @Test fun aPlaceFromLongAgoIsNotCalledHere() {
+        val server = inTokyoWithHachinohe()
+        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        Weather.follow(app, true)
+        until("the weather of here") { Weather.now?.here == true && Weather.now?.city == "Chiyoda City" && !Weather.busy }
+        // For ten hours nobody has known where the phone is, and nobody does now.
+        val clock = shadowOf(Looper.getMainLooper())
+        clock.idleFor(java.time.Duration.ofHours(10))
+        prefs().edit().putLong("hereAt", System.currentTimeMillis() - 36_000_000).putLong("weatherAt", System.currentTimeMillis() - 1_900_000).commit()
+        Weather.refresh(app)
+        for (i in 0 until 60) if (Weather.busy) { Thread.sleep(20); clock.idleFor(java.time.Duration.ofSeconds(2)) }
+        until("the weather of the last place") { !Weather.busy }
+        assertEquals("Chiyoda City", Weather.now!!.city)
+        assertFalse(Weather.now!!.here)
+        assertEquals(Weather.Block.LOST, Weather.block)
+        assertTrue(said(), said().endsWith("Can’t find where you are"))
+        shot("30-lost")
+        // Five minutes later the phone is found again, long before new weather is due.
+        clock.idleFor(java.time.Duration.ofMinutes(6))
+        setPlace(35.0116, 135.7681)
+        NamedPlaces.name = "Kyoto"
+        Weather.refresh(app)
+        until("the weather of Kyoto") { Weather.now?.city == "Kyoto" && !Weather.busy }
+        assertTrue(Weather.now!!.here)
+        assertNull(Weather.block)
+
+        // Somewhere else, but without a connection: what is shown is no longer where the phone is.
+        clock.idleFor(java.time.Duration.ofMinutes(6))
+        server.shutdown()
+        setPlace(34.69374, 135.50218)
+        Weather.refresh(app)
+        until("no answer") { !Weather.busy }
+        assertEquals("Kyoto", Weather.now!!.city)
+        assertFalse(Weather.now!!.here)
+    }
+
+    @Test fun onlyAChosenCityStopsTheWeatherFromFollowing() {
+        val server = inTokyoWithHachinohe()
+        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        assertTrue("allowed means wanted", Weather.following(app))
+        Weather.choose(app, "Osaka") // as a restored backup does
+        until("the weather of here") { Weather.now?.here == true && !Weather.busy }
+        assertTrue(Weather.following(app))
+        Weather.choose(app, "Osaka", Weather.Spot("Osaka", 34.69374, 135.50218, "Japan"))
+        until("the weather of Osaka") { Weather.now?.city == "Osaka" && !Weather.busy }
+        assertFalse(Weather.now!!.here)
+        assertFalse(Weather.following(app) || Weather.hint(app) || Weather.unasked(app))
+        server.shutdown()
+    }
+
     @Test fun phoneIsAskedWhereItIs() {
         val service = shadowOf(app.getSystemService(android.location.LocationManager::class.java))
         for (p in listOf("network", "fused", "gps")) service.setProviderEnabled(p, false)
-        assertNull("there is nothing to ask", Where.now(app))
+        assertNull("there is nothing to ask", Where.now(app, false))
         for (p in listOf("network", "fused", "gps")) service.setProviderEnabled(p, true)
         var got: android.location.Location? = null
         fun asked(p: String) = service.getLocationRequests(p).size
-        val asking = kotlin.concurrent.thread { got = Where.now(app) }
-        until("a question") { asked("network") == 1 && asked("fused") == 1 }
+        var asking = kotlin.concurrent.thread { got = Where.now(app, true) }
+        // Its own timers have to run too before the clock is put forward.
+        fun asks(vararg ways: String) = until("a question") { ways.all { asked(it) == 1 } && asking.state == Thread.State.TIMED_WAITING }
+        asks("network", "fused")
         assertEquals("satellites cost too much for this", 0, asked("gps"))
         service.simulateLocation(android.location.Location("fused").apply { latitude = 35.0116; longitude = 135.7681; accuracy = 2000f; elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
         settle()
         asking.join(3000)
         assertEquals("35.0116 135.7681", "${got?.latitude} ${got?.longitude}")
         assertEquals("nobody is asked any longer", 0, asked("network") + asked("fused"))
+
+        // Once that is no longer new, neither of them knows. Satellites can still help whoever is waiting, but otherwise it is left at that.
+        val gps = android.location.Location("gps").apply { latitude = 35.68; longitude = 139.76; accuracy = 20f }
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31))
+        for (waiting in listOf(false, true)) {
+            asking = kotlin.concurrent.thread { got = Where.now(app, waiting) }
+            asks("network", "fused")
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31))
+            if (waiting) {
+                asks("gps")
+                service.simulateLocation(gps.apply { elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
+                settle()
+            }
+            asking.join(3000)
+            assertFalse(asking.isAlive)
+            assertEquals(if (waiting) 35.68 else null, got?.latitude)
+        }
     }
 
     @Test fun placesGetTheirNames() {
@@ -1875,7 +2070,13 @@ class HomeActivityTest {
         Weather.refresh(app)
         until("the weather without permission") { Weather.now?.here == false }
         assertEquals("Yokohama", Weather.now!!.city)
-        assertEquals("Android no longer lets the launcher see where you are", Weather.note)
+        assertEquals(Weather.Block.DENIED, Weather.block)
+        assertNull("the place is still fresh in mind, so its weather is worth more than the reason", Weather.astray)
+        prefs().edit().putLong("hereAt", System.currentTimeMillis() - 4 * 3_600_000).commit()
+        Weather.refresh(app)
+        assertTrue(said(), said().endsWith("Yokohama. Location isn’t allowed"))
+        tapWeather()
+        assertNotNull(text("Android no longer lets the launcher see where you are."))
         server.shutdown()
     }
 
@@ -1886,12 +2087,12 @@ class HomeActivityTest {
         weather("Osaka", 1)
         prefs().edit().putBoolean("here", true).putBoolean("weatherDue", true).commit()
         relaunchCalm()
-        until("the weather of the city instead") { Weather.note != null && !Weather.busy }
-        assertEquals("Osaka", Weather.now!!.city)
+        until("the weather of the city instead") { Weather.now?.code == 2 && !Weather.busy }
+        assertTrue(said(), said().endsWith("Osaka. Location is off"))
+        shot("30-off")
         tapWeather()
-        assertNotNull(text("The phone’s location is switched off"))
         shot("30-forecast-off")
-        press("Switch the phone’s location on")
+        press("The phone’s location is off")
         assertEquals(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS, shadowOf(home).nextStartedActivity.action)
         val before = server.requestCount
         repeat(2) { Weather.refresh(app); Thread.sleep(100); settle() }
@@ -1901,17 +2102,16 @@ class HomeActivityTest {
         NamedPlaces.name = "Yokohama"
         Weather.refresh(app)
         until("the weather of here") { Weather.now?.city == "Yokohama" && !Weather.busy }
-        assertNull(Weather.note)
-        assertNull(described("Switch the phone’s location on") ?: text("Switch the phone’s location on"))
+        assertNull(Weather.note ?: Weather.block)
+        assertNull(text("The phone’s location is off"))
         assertNotNull(text("Yokohama"))
         assertTrue(Weather.now!!.here)
-        // Off again: the last place stays, but it isn't shown as where the phone is now.
+        // Off again: the last place stays, but from this moment on it isn't shown as where the phone is.
         shadowOf(app.getSystemService(android.location.LocationManager::class.java)).setLocationEnabled(false)
-        prefs().edit().putBoolean("weatherDue", true).commit()
         Weather.refresh(app)
-        until("the weather of the last place") { Weather.now?.here == false && !Weather.busy }
+        assertFalse(Weather.now!!.here)
         assertEquals("Yokohama", Weather.now!!.city)
-        assertNotNull(text("The phone’s location is switched off"))
+        assertNotNull(text("The phone’s location is off"))
         server.shutdown()
     }
 
@@ -1947,7 +2147,7 @@ class HomeActivityTest {
     }
 
     @Test fun sheetsArePulledDown() {
-        weather("Tokyo", 1, answer(java.time.LocalDateTime.now(), 1, wet = 2..4))
+        weather("Tokyo", 1, answer(java.time.LocalDateTime.now(), 1, wet = 2..4), here = true)
         relaunchCalm()
         tapWeather()
         fun sheet() = find { it is Sheet } as Sheet?

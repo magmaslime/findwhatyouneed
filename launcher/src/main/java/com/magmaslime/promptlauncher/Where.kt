@@ -31,7 +31,8 @@ object Where {
         return if (Build.VERSION.SDK_INT >= 28) m.isLocationEnabled else m.getProviders(true).any { it != LocationManager.PASSIVE_PROVIDER }
     }
 
-    private fun age(l: Location) = (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000
+    /** In milliseconds. */
+    fun age(l: Location) = (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000
 
     /** Where the phone was last seen by any app, if not longer than [most] milliseconds ago. Costs nothing. */
     fun last(c: Context, most: Long): Location? {
@@ -39,17 +40,25 @@ object Where {
         return m.allProviders.mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }.filter { age(it) in 0..most }.minByOrNull { age(it) }
     }
 
-    /** Finds out where the phone is now, by the networks around it rather than by satellite. Takes a while, so not for the main thread. */
-    fun now(c: Context): Location? {
+    /**
+     * Finds out where the phone is now, by the networks around it. Satellites cost more and see nothing indoors, so they are
+     * only for phones that know no other way, and if the user is [waiting]. Takes a while, so not for the main thread.
+     */
+    fun now(c: Context, waiting: Boolean): Location? {
         val m = manager(c)?.takeIf { on(c) } ?: return null
-        val ways = listOf(LocationManager.NETWORK_PROVIDER, "fused", LocationManager.GPS_PROVIDER).filter { it in m.allProviders && runCatching { m.isProviderEnabled(it) }.getOrDefault(false) }
+        fun ready(vararg ways: String) = ways.filter { it in m.allProviders && runCatching { m.isProviderEnabled(it) }.getOrDefault(false) }
+        val near = ready(LocationManager.NETWORK_PROVIDER, "fused")
+        return first(m, near, 20) ?: if (waiting || near.isEmpty()) first(m, ready(LocationManager.GPS_PROVIDER), 30) else null
+    }
+
+    /** Asks all of these [ways] at once. The first that knows wins. */
+    private fun first(m: LocationManager, ways: List<String>, seconds: Int): Location? {
         val answers = LinkedBlockingQueue<Optional<Location>>()
-        // Satellites are only for phones that know no other way.
-        val stops = (ways - LocationManager.GPS_PROVIDER).ifEmpty { ways }.mapNotNull { way -> runCatching { ask(m, way) { answers += Optional.ofNullable(it) } }.getOrNull() }
+        val stops = ways.mapNotNull { way -> runCatching { ask(m, way) { answers += Optional.ofNullable(it) } }.getOrNull() }
+        val end = SystemClock.elapsedRealtime() + seconds * 1000
         try {
-            // The first that knows wins.
             repeat(stops.size) {
-                val answer = answers.poll(20, TimeUnit.SECONDS) ?: return null
+                val answer = answers.poll(end - SystemClock.elapsedRealtime(), TimeUnit.MILLISECONDS) ?: return null
                 if (answer.isPresent) return answer.get()
             }
             return null

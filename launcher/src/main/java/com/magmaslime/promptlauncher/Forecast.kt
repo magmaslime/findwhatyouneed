@@ -36,12 +36,8 @@ class Forecast(context: Context, private val does: Does) : LinearLayout(context)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private val trouble = TextView(context).apply {
-        textSize = 13.5f
-        setTextColor(0xB3FFFFFF.toInt())
-        setPadding(dp(8), 0, dp(8), dp(12))
-        setOnClickListener { Weather.opened(context) }
-    }
+    /** What is wrong, and what can be done about it. */
+    private val trouble = Rows(context).apply { setPadding(0, 0, 0, dp(12)) }
     private val present = Present(context)
     private val hours = Hours(context)
     private val week = Week(context)
@@ -59,8 +55,8 @@ class Forecast(context: Context, private val does: Does) : LinearLayout(context)
         orientation = VERTICAL
         addView(trouble)
         addView(present, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        // As long as nobody has said where they are, that comes first.
-        val early = Weather.guessed(context)
+        // As long as the weather stays in one place, wherever the phone goes, that comes first.
+        val early = !follows()
         if (early) addView(place)
         addView(hourly)
         addView(weekly)
@@ -99,19 +95,21 @@ class Forecast(context: Context, private val does: Does) : LinearLayout(context)
         super.onDetachedFromWindow()
     }
 
+    private fun follows() = Weather.following(context) && Where.allowed(context)
+
     private fun show() {
         val c = context
         val n = Weather.now
-        val follow = Weather.following(c) && Where.allowed(c)
+        val follow = follows()
         val doing = when {
-            !Weather.busy -> ""
-            follow && n?.here != true -> "Finding out where you are…"
-            n == null || Weather.waited(c) -> "Updating…"
+            Weather.finding(c) -> "Finding out where you are…"
+            Weather.busy && (n == null || Weather.waited(c)) -> "Updating…"
             else -> ""
         }
         titled(n?.city ?: Weather.city(c).ifEmpty { "Weather" }, n?.here == true, doing)
-        trouble.text = if (Weather.again) "${Weather.note}. Tap to try again." else Weather.note
-        trouble.visibility = if (Weather.note == null) GONE else if (doing.isEmpty()) VISIBLE else INVISIBLE
+        if (doing.isEmpty()) tellTrouble()
+        // It keeps its room while something is being done about it, so that nothing jumps.
+        else if (trouble.visibility == VISIBLE) trouble.visibility = INVISIBLE
         present.visibility = if (n != null) VISIBLE else if (Weather.busy) INVISIBLE else GONE
         hourly.visibility = if (n?.hours.isNullOrEmpty()) GONE else VISIBLE
         weekly.visibility = if (n == null) GONE else VISIBLE
@@ -122,15 +120,37 @@ class Forecast(context: Context, private val does: Does) : LinearLayout(context)
 
         place.clear()
         place.section("Place")
-        val city = Weather.city(c)
+        val spot = Weather.spot(c)
+        val city = spot?.name ?: Weather.city(c)
         place.toggle(
             "Use my location", follow,
-            if (follow) "Only your rough area is used, and only while home is open." else if (Weather.guessed(c) && city.isNotEmpty()) "This is for $city, the city your time zone is named after." else null,
+            when {
+                follow -> "Only your rough area is used, and only while home is open."
+                Weather.block != null -> "Android no longer lets the launcher see where you are."
+                city.isEmpty() -> null
+                Weather.guessed(c) -> "This is for $city, the city your time zone is named after."
+                else -> "Now it stays on $city wherever you go."
+            },
         ) { does.follow(!follow) }
-        if (follow && !Where.on(c)) place.link("Switch the phone’s location on") { does.switchLocationOn() }
-        if (!follow) place.link("City", Weather.spot(c)?.name ?: city, Weather.spot(c)?.region?.ifEmpty { null }) { does.chooseCity() }
+        if (!follow) place.link("City", if (Weather.block == null) city else "", spot?.region?.takeIf { it.isNotEmpty() && Weather.block == null }) { does.chooseCity() }
         val f = Weather.fahrenheit(c)
         place.link("Degrees", if (f) "Fahrenheit" else "Celsius") { Weather.use(c, !f) }
+    }
+
+    private fun tellTrouble() {
+        trouble.clear()
+        fun tell(what: String, how: String, act: () -> Unit) {
+            trouble.section()
+            trouble.link(what, note = how, action = act)
+        }
+        val note = Weather.note
+        when {
+            Weather.offline -> tell(note!!, "Tap to try again") { Weather.opened(context) }
+            note != null -> tell(note, "Tap to choose a city") { does.chooseCity() }
+            Weather.block == Weather.Block.OFF -> tell("The phone’s location is off", "Tap to switch it on") { does.switchLocationOn() }
+            Weather.block == Weather.Block.LOST -> tell("Couldn’t find out where you are", "Tap to try again") { Weather.opened(context) }
+        }
+        trouble.visibility = if (trouble.childCount == 0) GONE else VISIBLE
     }
 }
 

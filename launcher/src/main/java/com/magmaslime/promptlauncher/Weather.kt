@@ -29,8 +29,8 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * The weather from open-meteo.com, which needs no account. It is for one city, or for where the phone is once the user
- * turns that on. Then the rough area is all that is asked of Android and all that is sent, and only while home is in front.
+ * The weather from open-meteo.com, which needs no account. It is for where the phone is if the user allows that, or else for
+ * one city. The rough area is all that is asked of Android and all that is sent, and only while home is in front.
  */
 object Weather {
     /** A place on the map. The [name] is empty if nothing could name it; the [region] is such as "Texas, United States". */
@@ -119,6 +119,9 @@ object Weather {
         private val city = o.optString("city")
         val here = o.optBoolean("here")
 
+        /** The phone was asked where it is, and didn't know. */
+        val lost = o.optBoolean("lost")
+
         /** Kept by a version of the launcher that didn't ask for the hours yet. */
         val old = !o.has("here")
         private val zone: ZoneId = if (o.has("utc_offset_seconds")) ZoneOffset.ofTotalSeconds(o.getInt("utc_offset_seconds")) else ZoneId.systemDefault()
@@ -151,7 +154,7 @@ object Weather {
             }
         }.also { require(it.isNotEmpty()) }
 
-        fun at(time: Long, asked: Long): Now {
+        fun at(time: Long, asked: Long, here: Boolean = this.here): Now {
             val local = LocalDateTime.ofInstant(Instant.ofEpochMilli(time), zone)
             val from = local.truncatedTo(ChronoUnit.HOURS)
             val ahead = hours.filter { it.time >= from }
@@ -169,16 +172,27 @@ object Weather {
         private fun JSONArray.number(i: Int) = if (isNull(i)) null else getDouble(i).roundToInt()
     }
 
+    /** What keeps the weather from following the phone, in as few words as there is room for on the home screen. */
+    enum class Block(val words: String) { DENIED("Location isn’t allowed"), OFF("Location is off"), LOST("Can’t find where you are") }
+
     var now: Now? = null
         private set
 
-    /** What went wrong the last time, in words for the user. */
+    /** Why there was no new weather the last time, in words for the user. */
     var note: String? = null
         private set
+    val offline get() = note == OFFLINE
 
-    /** Whether trying again could help. */
-    val again get() = note == OFFLINE || note == LOST
+    var block: Block? = null
+        private set
+
+    /** The same, once the phone was last seen so long ago that it may well be somewhere else. */
+    var astray: Block? = null
+        private set
     val busy get() = asking == turn
+
+    /** It is being found out where the phone is. */
+    fun finding(c: Context) = busy && block == null && following(c) && now?.here != true
 
     /** Another place or unit was chosen, and what is shown isn't for that yet. */
     fun waited(c: Context) = prefs(c).getBoolean("weatherDue", false)
@@ -195,8 +209,8 @@ object Weather {
     private var looked = -300_001L
     private var failed = -60_001L
 
-    /** The phone's location was switched off when it was last asked. */
-    private var off = false
+    /** The user is waiting to hear where the phone is. */
+    private var waiting = false
 
     /** Goes up with every choice of place or unit, so that answers to an earlier choice are dropped. */
     private var turn = 0
@@ -218,19 +232,32 @@ object Weather {
     /** Where that is, once it was looked up. */
     fun spot(c: Context) = known(prefs(c), city(c))
 
-    /** Whether the weather should go where the phone goes. */
-    fun following(c: Context) = prefs(c).getBoolean("here", false)
+    /** Whether the weather should go where the phone goes. Whoever allows that to Android wants it, unless they said otherwise. */
+    fun following(c: Context) = prefs(c).run { if (contains("here")) getBoolean("here", false) else Where.allowed(c) }
 
     /** Nobody has said where they are, so the time zone's city is only a guess. */
     fun guessed(c: Context) = !following(c) && prefs(c).getString("city", null) == null
 
-    /** Tells that it is a guess, until the forecast has been opened once. */
-    fun hint(c: Context) = guessed(c) && !prefs(c).getBoolean("weatherOpened", false)
+    /** Offers it on the home screen, until the user has seen where it is switched on. */
+    fun hint(c: Context) = !following(c) && prefs(c).run { !contains("here") && !getBoolean("placeSeen", false) }
+
+    /**
+     * Android's question comes once without having to be looked for, unless the user has switched this off. A city that was
+     * typed in long ago is no reason against it, and neither is having allowed it only for that one time.
+     */
+    fun unasked(c: Context) = !Where.allowed(c) && prefs(c).run { getBoolean("here", true) && !getBoolean("placeAsked", false) }
+
+    fun asked(c: Context) = prefs(c).edit().putBoolean("placeAsked", true).apply()
+
+    /** The user wants it but Android has yet to allow it, here or in its settings. From then on it is followed. */
+    fun wanted(c: Context) = prefs(c).run { if (!getBoolean("here", true)) edit().remove("here").apply() }
 
     /** Someone is looking, so whatever went wrong last time is tried again. */
     fun opened(c: Context) {
-        prefs(c).edit().putBoolean("weatherOpened", true).apply { if (note != null) putBoolean("weatherDue", true) }.apply()
+        val again = note != null || block == Block.LOST
+        prefs(c).edit().putBoolean("placeSeen", true).apply { if (again) putBoolean("weatherDue", true) }.apply()
         failed = -60_001
+        waiting = again
         refresh(c)
     }
 
@@ -245,14 +272,18 @@ object Weather {
         refresh(c)
     }
 
+    /** The [spot] is known if the user has just picked it. A restored backup only brings the name, and doesn't stop the weather from following the phone. */
     fun choose(c: Context, city: String, spot: Spot? = null) = choice(c) {
         putString("city", city)
-        if (spot != null) putString("citySpot", spot.toJson().put("for", city).toString())
+        if (spot != null) putString("citySpot", spot.toJson().put("for", city).toString()).putBoolean("here", false)
     }
 
-    fun follow(c: Context, on: Boolean) = choice(c) {
-        putBoolean("here", on)
-        if (!on) remove("hereSpot")
+    fun follow(c: Context, on: Boolean) {
+        waiting = on
+        choice(c) {
+            putBoolean("here", on)
+            if (!on) remove("hereSpot").remove("hereAt")
+        }
     }
 
     fun use(c: Context, fahrenheit: Boolean) = choice(c) { putString("degrees", if (fahrenheit) "F" else "C") }
@@ -282,33 +313,38 @@ object Weather {
             saved = text
             report = text?.let(::read)
         }
+        val was = report
         val asked = p.getLong("weatherAt", 0)
         val time = System.currentTimeMillis()
-        now = report?.at(time, asked)
-        val follow = following(app) && Where.allowed(app)
+        val follow = following(app)
+        val shut = if (!follow) null else if (!Where.allowed(app)) Block.DENIED else if (!Where.on(app)) Block.OFF else null
+        val can = follow && shut == null
+        // Whoever has just allowed it or switched it on doesn't have to wait for an earlier failure to be forgotten.
+        if (can && (block == Block.DENIED || block == Block.OFF)) failed = -60_001
+        block = shut ?: Block.LOST.takeIf { can && was?.lost == true && !waited(app) }
+        astray = block?.takeIf { time - p.getLong("hereAt", 0) !in 0..10_800_000 }
+        now = was?.at(time, asked, was.here && can)
         val up = SystemClock.elapsedRealtime()
-        val due = report?.let { it.old || (it.here && !follow) } ?: true || waited(app) || time - asked !in 0..1_800_000 || (off && follow && Where.on(app))
+        // If the phone couldn't be asked the last time but can be now, that doesn't wait.
+        val due = was == null || was.old || waited(app) || time - asked !in 0..1_800_000 || if (follow) can && !was.here && !was.lost else was.here
         // Without a connection there is no point in trying every time home is shown.
-        if (busy || (if (due) up - failed in 0..60_000 else !follow || up - looked in 0..300_000)) return changed()
+        if (busy || (if (due) up - failed in 0..60_000 else !can || up - looked in 0..300_000)) return changed()
         looked = up
         asking = turn
         changed()
         val mine = turn
-        val was = off
+        val hard = waiting
+        waiting = false
         thread {
-            val got = try { answer(app, p, follow, due) } catch (_: Exception) { Answer(note = OFFLINE, off = was) }
+            val got = try { answer(app, p, follow, can, due, was, hard) } catch (_: Exception) { Answer(note = OFFLINE) }
             main.post {
                 if (mine != turn) return@post
                 asking = -1
-                off = got.off
                 if (due && got.text == null) failed = SystemClock.elapsedRealtime()
-                if (got.text != null) {
-                    p.edit().putString("weather", got.text).putLong("weatherAt", System.currentTimeMillis()).remove("weatherDue").apply()
-                    refresh(app)
-                }
+                if (got.text != null) p.edit().putString("weather", got.text).putLong("weatherAt", System.currentTimeMillis()).remove("weatherDue").apply()
                 // Nothing has changed if the phone was only asked whether it had moved.
                 if (due || got.text != null) note = got.note
-                changed()
+                refresh(app)
             }
             // Finding a name can take its time, which the weather doesn't wait for.
             val spot = got.unnamed ?: return@thread
@@ -323,26 +359,30 @@ object Weather {
     }
 
     /** The [text] is null if there is nothing new; [unnamed] is a place that still needs a name. */
-    private class Answer(val text: String? = null, val note: String? = null, val unnamed: Spot? = null, val off: Boolean = false)
+    private class Answer(val text: String? = null, val note: String? = null, val unnamed: Spot? = null)
 
-    private fun answer(c: Context, p: SharedPreferences, follow: Boolean, due: Boolean): Answer {
-        var note: String? = null
+    private fun answer(c: Context, p: SharedPreferences, follow: Boolean, can: Boolean, due: Boolean, was: Report?, hard: Boolean): Answer {
         var spot: Spot? = null
         var here = false
-        val on = Where.on(c)
-        if (following(c)) {
+        var seen = false
+        if (follow) {
             val before = Spot.read(p.getString("hereSpot", null))
             // The last known place is better than none, but then it isn't shown as where the phone is.
             spot = before
-            if (!follow) note = "Android no longer lets the launcher see where you are"
-            else {
+            if (can) {
                 // Android renews what it tells about the rough area only every ten minutes. Whoever just switched this on gets a fresh look.
-                val l = Where.last(c, if (due && before == null) 60_000 else 1_200_000) ?: if (due) Where.now(c) ?: Where.last(c, 86_400_000) else null
-                here = l != null
-                if (l == null) note = if (on) LOST else "The phone’s location is switched off"
-                else if (before == null || !before.near(l.latitude, l.longitude)) spot = Spot("", l.latitude, l.longitude)
-                // Still in the same place, and the weather is new enough.
-                if (!due && spot === before) return Answer(off = !on)
+                val fresh = Where.last(c, if (due && before == null) 60_000 else 1_200_000) ?: if (due || was?.lost == true) Where.now(c, hard) else null
+                val l = fresh ?: if (due) Where.last(c, 86_400_000) else null
+                here = fresh != null
+                if (l != null) {
+                    seen = true
+                    p.edit().putLong("hereAt", System.currentTimeMillis() - Where.age(l)).apply()
+                    if (before?.near(l.latitude, l.longitude) != true) spot = Spot("", l.latitude, l.longitude)
+                }
+                // Still in the same place, or still nobody knows, and the weather is new enough.
+                if (!due && spot === before && (!here || was?.here == true)) return Answer()
+                // Should there be no weather for the new place yet, the old one is at least not called the place where the phone is.
+                if (spot !== before && was?.here == true) p.getString("weather", null)?.let { p.edit().putString("weather", JSONObject(it).put("here", false).toString()).apply() }
             }
         }
         if (spot == null) {
@@ -351,15 +391,14 @@ object Weather {
             spot = known(p, city) ?: find(city)?.also { p.edit().putString("citySpot", it.toJson().put("for", city).toString()).apply() }
                 ?: return Answer(note = "There’s no place called “$city”")
         }
-        val o = ask(spot, fahrenheit(c)).put("city", spot.name).put("here", here)
+        val o = ask(spot, fahrenheit(c)).put("city", spot.name).put("here", here).put("lost", can && !here)
         // Something that can't be read is not worth keeping.
         val text = o.toString().takeIf { read(it) != null } ?: return Answer(note = OFFLINE)
-        if (here) p.edit().putString("hereSpot", spot.toJson().toString()).apply()
-        return Answer(text, note, spot.takeIf { it.name.isEmpty() }, !on)
+        if (seen) p.edit().putString("hereSpot", spot.toJson().toString()).apply()
+        return Answer(text, null, spot.takeIf { it.name.isEmpty() })
     }
 
     private const val OFFLINE = "Couldn’t reach the weather service"
-    private const val LOST = "Couldn’t find out where you are"
 
     /** The place by that name, or null if there is none. */
     fun find(city: String): Spot? = get("$places/v1/search?count=1&name=" + URLEncoder.encode(city, "UTF-8")).optJSONArray("results")?.optJSONObject(0)?.let {

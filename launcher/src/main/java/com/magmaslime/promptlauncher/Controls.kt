@@ -99,8 +99,8 @@ class Rows(context: Context) : LinearLayout(context) {
         setTextColor(colour)
     }
 
-    fun section(title: String) {
-        addView(words(title, 13f, 0x99FFFFFF.toInt()).apply { setPadding(dp(16), dp(14), dp(16), dp(7)) })
+    fun section(title: String = "") {
+        if (title.isNotEmpty()) addView(words(title, 13f, 0x99FFFFFF.toInt()).apply { setPadding(dp(16), dp(14), dp(16), dp(7)) })
         group = LinearLayout(context).apply {
             orientation = VERTICAL
             background = GradientDrawable().apply { setColor(0x1FFFFFFF); cornerRadius = dp(20).toFloat() }
