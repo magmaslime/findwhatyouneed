@@ -141,13 +141,16 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
 
     private fun button(i: Int) = area.right - unit * (24 + 44 * (2 - i))
 
+    /** A narrow card goes without the button back, and one as small as an icon without any. */
+    private val first get() = if (width > 290 * unit) 0 else if (width > 165 * unit) 1 else 3
+
     override fun onDraw(canvas: Canvas) {
         card(canvas, light, tint, slant = true)
-        val top = area.top
-        val h = area.height()
         val pad = 12 * unit
-        val side = h - 2 * pad
-        square.set(pad, top + pad, pad + side, top + pad + side)
+        val y = area.centerY()
+        val side = minOf(area.width(), area.height()) - 2 * pad
+        square.set(0f, y - side / 2, side, y + side / 2)
+        square.offsetTo(if (first > 2) (area.width() - side) / 2 else pad, square.top)
         val cover = art
         if (cover == null) {
             paint.color = 0x26FFFFFF
@@ -166,12 +169,28 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
             paint.shader = null
         }
 
+        if (first > 2) return
         val left = square.right + pad
-        val room = button(0) - 22 * unit - left
-        canvas.fit(title ?: "Nothing playing", left, top + h * 0.4f, room, paint.lettering(15.5f * unit, Color.WHITE))
-        val by = if (title == null) "Shows up with music" else song?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-        canvas.fit(by, left, top + h * 0.61f, room, paint.lettering(13 * unit, 0xB3FFFFFF.toInt(), Face.regular))
+        val room = button(first) - 22 * unit - left
+        if (room > 40 * unit) words(canvas, left, room)
+        paint.color = Color.WHITE
+        if (first == 0) skip(canvas, button(0), y, -1f)
+        val x = button(1)
+        if (playing) {
+            canvas.drawRoundRect(x - 8 * unit, y - 10 * unit, x - 2.5f * unit, y + 10 * unit, 1.5f * unit, 1.5f * unit, paint)
+            canvas.drawRoundRect(x + 2.5f * unit, y - 10 * unit, x + 8 * unit, y + 10 * unit, 1.5f * unit, 1.5f * unit, paint)
+        } else triangle(canvas, x - 7 * unit, y, 17 * unit, 11 * unit)
+        skip(canvas, button(2), y, 1f)
+    }
 
+    /** What is playing, who by, and how far it is. */
+    private fun words(canvas: Canvas, left: Float, room: Float) {
+        val top = area.top
+        val h = area.height()
+        val low = h < 60 * unit
+        canvas.fit(title ?: "Nothing playing", left, if (low) area.centerY() + 5.5f * unit else top + h * 0.4f, room, paint.lettering(15.5f * unit, Color.WHITE))
+        val by = if (title == null) "Shows up with music" else song?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+        if (!low) canvas.fit(by, left, top + h * 0.61f, room, paint.lettering(13 * unit, 0xB3FFFFFF.toInt(), Face.regular))
         val length = song?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0
         val s = state
         if (s != null && length > 0) {
@@ -182,16 +201,6 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
             paint.color = Color.WHITE
             canvas.drawRoundRect(left, y, left + room * (at / length.toFloat()).coerceIn(0f, 1f), y + 3 * unit, 2 * unit, 2 * unit, paint)
         }
-
-        paint.color = Color.WHITE
-        val y = area.centerY()
-        skip(canvas, button(0), y, -1f)
-        val x = button(1)
-        if (playing) {
-            canvas.drawRoundRect(x - 8 * unit, y - 10 * unit, x - 2.5f * unit, y + 10 * unit, 1.5f * unit, 1.5f * unit, paint)
-            canvas.drawRoundRect(x + 2.5f * unit, y - 10 * unit, x + 8 * unit, y + 10 * unit, 1.5f * unit, 1.5f * unit, paint)
-        } else triangle(canvas, x - 7 * unit, y, 17 * unit, 11 * unit)
-        skip(canvas, button(2), y, 1f)
     }
 
     private fun triangle(canvas: Canvas, x: Float, y: Float, w: Float, half: Float) {
@@ -215,7 +224,7 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             val c = p.transportControls
             when {
-                e.x < button(0) - 22 * unit -> onOpen(p.packageName)
+                e.x < button(first) - 22 * unit -> onOpen(p.packageName)
                 e.x < button(1) - 22 * unit -> c.skipToPrevious()
                 e.x < button(2) - 22 * unit -> if (playing) c.pause() else c.play()
                 else -> c.skipToNext()

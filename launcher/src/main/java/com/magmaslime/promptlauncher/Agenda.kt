@@ -139,8 +139,8 @@ object Agenda {
 }
 
 /**
- * Shows more the bigger it is: a square has today and what's next, a wide one adds the month,
- * and a tall one gives both more room.
+ * Shows more the bigger it is: as small as an icon just the date, a square what's next as well,
+ * a wide one the month too, and a tall one gives both more room.
  */
 @SuppressLint("ViewConstructor")
 class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60_000) {
@@ -156,9 +156,9 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
         card(canvas, p.card, p.low)
         val w = width.toFloat()
         val h = height.toFloat()
-        val wide = w > h * 1.4f && h > 60 * unit
+        val wide = w > h * 1.4f && h > 130 * unit
         // Text keeps its size however big the card is; only small previews shrink it.
-        val u = unit * minOf(1f, w / ((if (wide) 330 else 150) * unit))
+        val u = unit * minOf(1f, w / ((if (wide) 330 else 150) * unit), h / (58 * unit))
         val pad = 16 * u
         val now = LocalDateTime.now()
         val today = now.toLocalDate()
@@ -167,8 +167,13 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
         fun text(words: String, x: Float, y: Float, size: Float, colour: Int, room: Float, face: Typeface = Face.medium) =
             canvas.fit(words, x, y, room, paint.lettering(size * u, colour, face))
 
+        /** Rather smaller than without its end, which is the day. */
+        fun title(words: String, y: Float, size: Float) =
+            canvas.fit(words, pad, y, w - 2 * pad, paint.lettering(size * u, p.text).snug(words, w - 2 * pad))
+
         /** Events from [y] down to [bottom], as many as fit. Returns how many that was. */
         fun list(x: Float, y: Float, room: Float, bottom: Float): Int {
+            if (y + 32 * u > bottom) return 0
             val empty = when {
                 !Agenda.allowed(context) -> "Tap to show" to "your events"
                 !Agenda.loaded -> "" to ""
@@ -228,6 +233,13 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
         val pattern = DateFormat.getBestDateTimePattern(Locale.getDefault(), "MMMMd")
         val date = today.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
         when {
+            w < 110 * unit -> {
+                val short = today.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                val s = minOf(w, h)
+                val y = (h - s) / 2
+                canvas.drawText(short, w / 2, y + s * 0.27f, paint.lettering(s * 0.17f, accent, align = Paint.Align.CENTER))
+                canvas.drawText("${today.dayOfMonth}", w / 2, y + s * 0.78f, paint.lettering(s * 0.52f, p.text, Face.regular, Paint.Align.CENTER))
+            }
             wide -> {
                 val grid = (w - 2 * pad) * 0.46f
                 text(named, pad + 5 * u, pad + 11 * u, 14f, accent, grid)
@@ -237,16 +249,24 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
                 text("$weekday ${today.dayOfMonth}", x, pad + 11 * u, 14f, p.text, room)
                 list(x, pad + 25 * u, room, h - pad * 0.8f)
             }
+            // Too low for the month: today on the left, what's next beside it.
+            w > h * 1.4f && w > 250 * unit -> {
+                val left = 80 * u
+                text(weekday, pad, h / 2 - 15 * u, 13f, accent, left)
+                text("${today.dayOfMonth}", pad, h / 2 + 22 * u, 38f, p.text, left, Face.regular)
+                val fit = minOf(maxOf(1, coming.size), ((h - 6 * u) / (39 * u)).toInt())
+                list(pad + left, (h - (39 * fit - 8) * u) / 2, w - 2 * pad - left, h)
+            }
             h > w * 1.4f || w > 260 * unit -> {
                 text(weekday, pad, pad + 11 * u, 14f, accent, w - 2 * pad)
-                text(date, pad, pad + 37 * u, 24f, p.text, w - 2 * pad)
+                title(date, pad + 37 * u, 24f)
                 val half = pad + 50 * u + (h - 2 * pad - 50 * u) * 0.52f
                 month(pad, pad + 48 * u, w - 2 * pad, half)
                 list(pad, half + 12 * u, w - 2 * pad, h - pad * 0.8f)
             }
             else -> {
                 text(weekday, pad, pad + 11 * u, 13f, accent, w - 2 * pad)
-                text(date, pad, pad + 36 * u, 22f, p.text, w - 2 * pad)
+                title(date, pad + 36 * u, 22f)
                 val shown = list(pad, pad + 52 * u, w - 2 * pad, h - pad * 0.7f)
                 val rest = coming.size - shown
                 if (shown > 0 && rest > 0) canvas.drawText("+$rest", w - pad, pad + 11 * u, paint.lettering(11 * u, p.faint, align = Paint.Align.RIGHT))

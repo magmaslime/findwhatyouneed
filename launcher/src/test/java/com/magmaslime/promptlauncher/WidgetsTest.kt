@@ -9,8 +9,11 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -19,8 +22,10 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Process
+import android.view.View
 import android.widget.EditText
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
@@ -113,6 +118,48 @@ class WidgetsTest : HomeTest() {
     @Test fun calendarShowsEvents() = calendarScreens("15-day")
 
     @Test @Config(qualifiers = "+night") fun calendarAtNight() = calendarScreens("15-night")
+
+    /** Notes down where words are drawn. */
+    private class Watching(b: Bitmap) : Canvas(b) {
+        val words = mutableListOf<Pair<String, RectF>>()
+        override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
+            val ink = Rect().also { paint.getTextBounds(text, 0, text.length, it) }
+            val before = when (paint.textAlign!!) {
+                Paint.Align.LEFT -> 0f
+                Paint.Align.CENTER -> paint.measureText(text) / 2
+                Paint.Align.RIGHT -> paint.measureText(text)
+            }
+            if (!ink.isEmpty) words += text to RectF(ink).apply { offset(x - before, y) }
+            super.drawText(text, x, y, paint)
+        }
+    }
+
+    @Test fun wordsKeepTheirPlaceAtEverySize() {
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALENDAR)
+        ShadowContentResolver.registerProviderInternal("com.android.calendar", FakeCalendar())
+        weather("Sagamihara", 1, answer(LocalDateTime.now(), 1, wet = 2..4), here = true)
+        launch()
+        Agenda.wake()
+        Agenda.refresh(home)
+        for (i in 0 until 100) if (!Agenda.loaded) { Thread.sleep(10); settle() }
+        assertEquals(4, Agenda.events.size)
+        val wrong = mutableListOf<String>()
+        fun check(view: View, w: Int, h: Int) {
+            view.measure(View.MeasureSpec.makeMeasureSpec(home.dp(w), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(home.dp(h), View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            val drawn = Watching(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)).also(view::draw).words
+            val what = "${view.javaClass.simpleName} of $w by $h"
+            val card = RectF(-1f, -1f, view.width + 1f, view.height + 1f)
+            for ((words, at) in drawn) if (!card.contains(at)) wrong += "$what: “$words” leaves the card"
+            for ((i, a) in drawn.withIndex()) for (b in drawn.drop(i + 1)) if (RectF.intersects(a.second, b.second)) wrong += "$what: “${a.first}” runs into “${b.first}”"
+        }
+        val sides = 48..360 step 24
+        for (w in sides) for (h in sides) {
+            for (view in listOf(WeatherTile(home), CalendarTile(home, Color.RED), BriefCard(home), PhotoTile(home, null), MusicCard(home, true) {})) check(view, w, h)
+        }
+        for (s in sides) for (view in listOf(RingsTile(home), CountdownTile(home, "The longest name for a day", null))) check(view, s, s)
+        assertEquals("", wrong.joinToString("\n"))
+    }
 
     @Test fun photosComeFromThePhotoPicker() {
         Weather.places = "http://127.0.0.1:1"

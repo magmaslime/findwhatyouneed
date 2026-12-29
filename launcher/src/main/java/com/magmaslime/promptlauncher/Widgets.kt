@@ -371,15 +371,17 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val s = width.toFloat()
         val n = Weather.now
         val (top, bottom) = Sky.colours(n)
         paint.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), top, bottom, Shader.TileMode.CLAMP)
         card(canvas, Color.WHITE)
         if (n != null) inside(canvas) { Sky.air(canvas, paint, width.toFloat(), height.toFloat(), n) }
         contentDescription = if (n == null) "Weather" else "${n.city}, ${n.degrees}° ${n.words}"
-        if (width > height * 1.4f && n != null) {
-            week(canvas, n)
+        if (n != null && width > height * 1.2f) return wide(canvas, n)
+        val s = minOf(width, height).toFloat()
+        if (n != null && s < 110 * unit) {
+            Sky.draw(canvas, n.code, n.day, s * 0.5f, s * 0.36f, s * 0.46f)
+            canvas.drawText("${n.degrees}°", s * 0.53f, s * 0.86f, paint.lettering(s * 0.27f, Color.WHITE, align = Paint.Align.CENTER))
             return
         }
         fun text(words: String, size: Float, y: Float, face: Typeface = Face.medium) {
@@ -398,42 +400,66 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
         text(n.words, 0.085f, 0.77f)
         text(range(n), 0.085f, 0.88f)
         Sky.draw(canvas, n.code, n.day, s * 0.76f, s * 0.42f, s * 0.28f)
+        // A tall one has the coming days in what is left below.
+        val row = 27 * unit
+        n.days.take(((height - s) / row).toInt()).forEachIndexed { i, d ->
+            val y = s + row * (i + 0.25f)
+            canvas.drawText(d.name, s * 0.11f, y + 4.5f * unit, paint.lettering(13 * unit, Color.WHITE))
+            Sky.draw(canvas, d.code, true, s * 0.5f, y, 23 * unit)
+            both(canvas, d, y + 4.5f * unit, 13 * unit) { s * 0.89f - it }
+        }
     }
 
     /** The day's highest and lowest, or why they can't be relied on. */
     private fun range(n: Weather.Now) = Weather.astray?.words ?: n.stale ?: "H ${n.high}°  L ${n.low}°"
 
-    /** Now on the left, what it's doing on the right, and the coming days below. */
-    private fun week(canvas: Canvas, n: Weather.Now) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val u = unit * minOf(1f, w / (330 * unit))
-        val pad = 16 * u
-        fun text(words: String, x: Float, y: Float, size: Float, align: Paint.Align, face: Typeface = Face.medium) =
-            canvas.drawText(words, x, y, paint.lettering(size * u, Color.WHITE, face, align))
-        val city = paint.lettering(15 * u, Color.WHITE).short(n.city, w - 2 * pad - 70 * u)
-        text(city, pad, pad + 12 * u, 15f, Paint.Align.LEFT)
-        if (n.here) Sky.arrow(canvas, pad + paint.measureText(city) + 11 * u, pad + 7 * u, 10 * u, Color.WHITE)
-        text("${n.degrees}°", pad, pad + 54 * u, 42f, Paint.Align.LEFT, Face.light)
-        Sky.draw(canvas, n.code, n.day, w - pad - 19 * u, pad + 13 * u, 38 * u)
-        text(n.words, w - pad, pad + 51 * u, 14f, Paint.Align.RIGHT)
-        text(range(n), w - pad, pad + 68 * u, 13f, Paint.Align.RIGHT)
-        val days = n.days.take(5)
+    /** A day's highest and, fainter, its lowest. [from] says where they begin, given how wide they are. */
+    private fun both(canvas: Canvas, d: Weather.Day, y: Float, size: Float, from: (Float) -> Float) {
+        val high = "${d.high}°"
+        val low = " ${d.low}°"
+        paint.lettering(size, Color.WHITE)
+        val x = from(paint.measureText(high + low))
+        canvas.drawText(high, x, y, paint)
+        val next = x + paint.measureText(high)
+        paint.alpha = 165
+        canvas.drawText(low, next, y, paint)
+    }
+
+    /** Now on the left, what it's doing on the right, and below them the coming days if there is room for them. */
+    private fun wide(canvas: Canvas, n: Weather.Now) {
+        val w = width / unit
+        val h = height / unit
+        val days = n.days.take(minOf(5, ((w - 32) / 56).toInt())).takeIf { it.size > 2 && h > 132 }.orEmpty()
+        val u = unit * minOf(1f, w / 190, h / (if (days.isEmpty()) 100 else 147))
+        /** How far things move together to make room for the days, from 0 to 1. */
+        val tight = if (days.isEmpty()) 0f else ((180 - height / u) / 33).coerceIn(0f, 1f)
+        val left = 16 * u
+        val right = width - left
+        val top = if (days.isEmpty()) height / 2 - 34 * u else (16 - 6 * tight) * u
+        fun text(words: String, x: Float, y: Float, size: Float, align: Paint.Align, room: Float = right - left, face: Typeface = Face.medium): Float {
+            paint.lettering(size * u, Color.WHITE, face, align)
+            val short = paint.short(words, room)
+            canvas.drawText(short, x, y, paint)
+            return paint.measureText(short)
+        }
+        val city = text(n.city, left, top + 12 * u, 15f, Paint.Align.LEFT, right - left - 70 * u)
+        if (n.here) Sky.arrow(canvas, left + city + 11 * u, top + 7 * u, 10 * u, Color.WHITE)
+        val room = right - left - 8 * u - text("${n.degrees}°", left, top + (54 - 12 * tight) * u, 42 - 12 * tight, Paint.Align.LEFT, face = Face.light)
+        Sky.draw(canvas, n.code, n.day, right - 19 * u, top + 13 * u, (38 - 10 * tight) * u)
+        // A narrow one leaves the words to the picture.
+        if (w > 230) text(n.words, right, top + (51 - 12 * tight) * u, 14f, Paint.Align.RIGHT, room)
+        text(range(n), right, top + (68 - 13 * tight) * u, 13f, Paint.Align.RIGHT, room)
+        if (days.isEmpty()) return
+        val foot = height - (16 - 6 * tight) * u
+        val line = foot - (73 - 7 * tight) * u
         paint.color = 0x2EFFFFFF
-        if (days.isNotEmpty()) canvas.drawRect(pad, h - pad - 73 * u, w - pad, h - pad - 72 * u, paint)
-        val each = (w - 2 * pad) / maxOf(1, days.size)
+        canvas.drawRect(left, line, right, line + u, paint)
+        val each = (right - left) / days.size
         days.forEachIndexed { i, d ->
-            val x = pad + each * (i + 0.5f)
-            text(d.name, x, h - pad - 54 * u, 12f, Paint.Align.CENTER)
-            Sky.draw(canvas, d.code, true, x, h - pad - 33 * u, 27 * u)
-            val high = "${d.high}°"
-            val low = " ${d.low}°"
-            paint.textSize = 12.5f * u
-            val from = x - paint.measureText(high + low) / 2
-            text(high, from, h - pad - 1 * u, 12.5f, Paint.Align.LEFT)
-            val next = from + paint.measureText(high)
-            paint.alpha = 165
-            canvas.drawText(low, next, h - pad - 1 * u, paint)
+            val x = left + each * (i + 0.5f)
+            text(d.name, x, foot - (54 - 7 * tight) * u, 12f, Paint.Align.CENTER)
+            Sky.draw(canvas, d.code, true, x, foot - (33 - 3.5f * tight) * u, (27 - 7 * tight) * u)
+            both(canvas, d, foot - u, 12.5f * u) { x - it / 2 }
         }
     }
 }
@@ -454,13 +480,16 @@ class RingsTile(context: Context) : Tile(context, 60_000) {
             Triple("Day", day, (if (p.night) 0xFFFF9F0A else 0xFFB25000).toInt()),
             Triple("Year", year, (if (p.night) 0xFF64D2FF else 0xFF0071A4).toInt()),
         )
+        // As small as an icon there is only room for the rings.
+        val small = s < 110 * unit
+        val big = if (small) 1.36f * s else s
         val x = s / 2
-        val y = s * 0.4f
+        val y = if (small) x else s * 0.4f
         paint.strokeCap = Paint.Cap.ROUND
         rings.forEachIndexed { i, (name, part, colour) ->
-            val r = s * (0.285f - 0.083f * i)
+            val r = big * (0.285f - 0.083f * i)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = s * 0.066f
+            paint.strokeWidth = big * 0.066f
             paint.color = colour
             paint.alpha = 50
             canvas.drawCircle(x, y, r, paint)
@@ -468,6 +497,7 @@ class RingsTile(context: Context) : Tile(context, 60_000) {
             canvas.drawArc(x - r, y - r, x + r, y + r, -90f, 360 * part.coerceIn(0.003f, 1f), false, paint)
 
             paint.style = Paint.Style.FILL
+            if (small) return@forEachIndexed
             val at = s * (0.21f + 0.29f * i)
             canvas.drawText("${(part * 100).toInt()}%", at, s * 0.845f, paint.lettering(s * 0.08f, colour, align = Paint.Align.CENTER))
             canvas.drawText(name, at, s * 0.925f, paint.lettering(s * 0.064f, p.faint, align = Paint.Align.CENTER))

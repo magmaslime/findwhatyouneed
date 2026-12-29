@@ -100,6 +100,12 @@ fun Paint.lettering(size: Float, colour: Int, face: Typeface = Face.medium, alig
 fun Paint.short(words: String, room: Float) =
     if (measureText(words) <= room) words else words.take(breakText(words, true, (room - measureText("…")).coerceAtLeast(0f), null)).trimEnd() + "…"
 
+/** Makes the letters smaller, by up to a third, if that is what it takes to get [words] into [room]. */
+fun Paint.snug(words: String, room: Float) = apply {
+    val wide = measureText(words)
+    if (wide > room) textSize *= maxOf(0.66f, 0.99f * room / wide)
+}
+
 /** Draws [words] left aligned, shortened to [room]. */
 fun Canvas.fit(words: String, x: Float, y: Float, room: Float, paint: Paint) = drawText(paint.short(words, room), x, y, paint)
 

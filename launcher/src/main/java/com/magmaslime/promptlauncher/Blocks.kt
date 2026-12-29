@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.BatteryManager
 import android.util.TypedValue
@@ -143,11 +144,13 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         v.setTextColor(Color.parseColor(item.color ?: theme.text))
         shadow(v, item)
         v.setPadding(dp(10), dp(2), dp(10), dp(2))
-        if (item.type != "text") v.maxLines = 1
+        if (item.type != "text") v.oneLine()
         val size = item.size
         if (size != null) v.setTextSize(TypedValue.COMPLEX_UNIT_SP, size.toFloat())
-        else v.setAutoSizeTextTypeUniformWithConfiguration(8, largest, 1, TypedValue.COMPLEX_UNIT_SP)
+        else fill(v, largest)
     }
+
+    private fun fill(v: TextView, largest: Int) = v.setAutoSizeTextTypeUniformWithConfiguration(8, largest, 1, TypedValue.COMPLEX_UNIT_SP)
 
     /** Light text gets a soft shadow so it stays readable on a busy wallpaper. */
     private fun shadow(v: TextView, item: Item?) {
@@ -155,7 +158,19 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         if (light && item?.bg == null) v.setShadowLayer(4 * context.unit, 0f, context.unit, 0x80000000.toInt())
     }
 
-    private fun label(item: Item, words: String, largest: Int) = TextView(context).apply {
+    /** Words as big as there's room for, unless they have a size of their own. */
+    private fun label(item: Item, words: String, largest: Int) = object : TextView(context) {
+        override fun onMeasure(w: Int, h: Int) {
+            // Android would break a long word to make the letters bigger.
+            if (item.size == null) {
+                val full = Paint(paint).apply { textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, largest.toFloat(), resources.displayMetrics) }
+                val longest = words.split(' ', '\n').maxOf { full.measureText(it) }
+                val room = MeasureSpec.getSize(w) - paddingLeft - paddingRight
+                fill(this, if (longest > room) (largest * room / longest).toInt().coerceAtLeast(9) else largest)
+            }
+            super.onMeasure(w, h)
+        }
+    }.apply {
         text = words
         style(this, item, largest)
     }
@@ -163,22 +178,26 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     /** A slim rounded bar with a symbol, centred in its cell however tall that is. */
     private fun pill(item: Item, words: String, symbol: Int, tint: Int?, action: () -> Unit): View {
         val colour = Color.parseColor(item.color ?: theme.text)
+        val sign = ImageView(context).apply {
+            setImageResource(symbol)
+            setColorFilter(tint ?: colour)
+        }
+        val label = context.words(words, (item.size ?: 16).toFloat(), colour, font).oneLine().apply { alpha = 0.92f }
         val bar = LinearLayout(context).apply {
             gravity = gravity(item)
             setPadding(dp(18), 0, dp(18), 0)
             contentDescription = words
             background = rounded(item.bg?.let { Color.parseColor(it) } ?: 0x33FFFFFF, (if (item.radius == 16) 26 else item.radius) * unit)
                 .apply { setStroke(maxOf(1, dp(1) / 2), 0x26FFFFFF) }
-            addView(ImageView(context).apply {
-                setImageResource(symbol)
-                setColorFilter(tint ?: colour)
-            }, LinearLayout.LayoutParams(dp(20), dp(20)).also { it.marginEnd = dp(10) })
-            addView(context.words(words, (item.size ?: 16).toFloat(), colour, font).oneLine().apply { alpha = 0.92f })
+            addView(sign, dp(20), dp(20))
+            addView(label, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginStart = dp(10) })
             tap { action() }
         }
         return object : FrameLayout(context) {
             override fun onMeasure(w: Int, h: Int) {
                 bar.layoutParams.height = minOf(dp(52), MeasureSpec.getSize(h))
+                // A short one has room for the symbol only.
+                label.visibility = if (MeasureSpec.getSize(w) < dp(110)) GONE else VISIBLE
                 super.onMeasure(w, h)
             }
         }.apply {

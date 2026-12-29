@@ -24,6 +24,7 @@ import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.Executors
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -47,22 +48,32 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
         val lines = Agenda.coming(Agenda.events, now).take(2).map { (d, e) -> "${e.title}, ${Agenda.time(context, d, e, now)}" }
         val h = height.toFloat()
         card(canvas, p.card, p.low)
-        val pad = 16 * unit
-        fun line(words: String, part: Float, size: Float, colour: Int, face: Typeface = Face.medium) =
-            canvas.fit(words, pad, h * part, width - 2 * pad, paint.lettering(minOf(size * unit, h * size / 170), colour, face))
+        // A low one has room for two lines.
+        val low = h < 125 * unit
+        val pad = minOf(16 * unit, width * 0.1f)
+        fun line(words: String, part: Float, size: Float, colour: Int, face: Typeface = Face.medium, whole: Boolean = false) {
+            paint.lettering(minOf(size * unit, h * size / (if (low) 84 else 170)), colour, face)
+            if (whole) paint.snug(words, width - 2 * pad)
+            canvas.fit(words, pad, h * part, width - 2 * pad, paint)
+        }
         val hello = when (now.hour) {
             in 5..11 -> "Good morning"
             in 12..17 -> "Good afternoon"
             in 18..22 -> "Good evening"
             else -> "Still up?"
         }
-        line(hello, 0.27f, 25f, p.text)
         val first = if (!allowed) "Tap to show your calendar" else lines.getOrNull(0) ?: if (Agenda.loaded) "Nothing planned for the next week" else ""
+        val sky = Weather.now?.let { "${it.degrees}° ${it.words}. ${it.rain(context) ?: "High of ${it.high}°"}" }.orEmpty()
+        contentDescription = "Brief"
+        if (low) {
+            line(hello, 0.42f, 20f, p.text, whole = true)
+            line(if (lines.isEmpty() && allowed && sky.isNotEmpty()) sky else first, 0.74f, 14f, p.faint)
+            return
+        }
+        line(hello, 0.27f, 25f, p.text, whole = true)
         line(first, 0.5f, 16f, p.text)
         line(lines.getOrNull(1) ?: if (allowed) "" else "Your next events appear here", 0.65f, 14f, p.faint, Face.regular)
-        val n = Weather.now
-        line(if (n == null) "" else "${n.degrees}° ${n.words}. ${n.rain(context) ?: "High of ${n.high}°"}", 0.86f, 14f, p.faint)
-        contentDescription = "Brief"
+        line(sky, 0.86f, 14f, p.faint)
     }
 }
 
@@ -225,7 +236,7 @@ class PhotoTile(context: Context, private val uri: String?) : Tile(context, 3_60
                     }
                 }
             }
-            paint.lettering(s * 0.085f, 0xB3FFFFFF.toInt(), align = Paint.Align.CENTER)
+            paint.lettering(minOf(s * 0.085f, 15 * unit), 0xB3FFFFFF.toInt(), align = Paint.Align.CENTER)
             if (uri == null || failed) canvas.drawText("Tap to add a photo", s / 2, height / 2f, paint)
         } else {
             val scale = maxOf(s / p.width, height.toFloat() / p.height)
@@ -271,14 +282,16 @@ class ControlsBar(context: Context, private val onPress: (String) -> Unit) : Bar
         super.onDetachedFromWindow()
     }
 
-    private fun centre(i: Int) = width * (i + 0.5f) / 4
+    /** A narrow one has fewer. */
+    private val count get() = (width / (50 * unit)).toInt().coerceIn(1, icons.size)
+    private fun centre(i: Int) = width * (i + 0.5f) / count
 
     override fun onDraw(canvas: Canvas) {
         val p = Palette.of(context)
         card(canvas, p.card, p.low)
         val y = area.centerY()
-        val r = area.height() * 0.33f
-        icons.forEachIndexed { i, d ->
+        val r = minOf(area.height() * 0.33f, width * 0.38f / count)
+        icons.take(count).forEachIndexed { i, d ->
             val lit = i == 0 && torch
             paint.color = if (lit) 0xFFFFD60A.toInt() else p.fill
             canvas.drawCircle(centre(i), y, r, paint)
@@ -293,7 +306,8 @@ class ControlsBar(context: Context, private val onPress: (String) -> Unit) : Bar
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked != MotionEvent.ACTION_UP) return true
-        val i = (0..3).firstOrNull { hypot(e.x - centre(it), e.y - area.centerY()) < 44 * unit } ?: return true
+        val i = (0 until count).minBy { abs(e.x - centre(it)) }
+        if (hypot(e.x - centre(i), e.y - area.centerY()) > 44 * unit) return true
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         if (i == 0) toggle() else onPress(listOf("", "internet", "sound", "timer")[i])
         return true
