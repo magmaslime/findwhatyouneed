@@ -19,7 +19,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.Shader
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.TransitionDrawable
@@ -29,9 +28,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.UserHandle
 import android.provider.Settings
-import android.text.Editable
 import android.text.InputType
-import android.text.TextWatcher
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -47,11 +44,9 @@ import android.view.WindowInsetsAnimation
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
-import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -131,25 +126,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         usage = Usage(this, store)
         ranked = Usage.rank(store.opens(), System.currentTimeMillis())
         widgets = HostedWidgets(this) { add(it) }
-        // Redesigns are for the everyday screen.
-        if (store.design < DESIGN && store.mode.isNotEmpty()) store.layoutOf("")?.let { l -> store.switchTo("") { l } }
-        val saved = store.layout()
-        screen = if (saved != null && store.preset >= Preset.VERSION) saved else {
-            store.preset = Preset.VERSION
-            Preset.build(apps.names, apps.favourites()).also { store.save(it, undoable = saved) }
-        }
-
-        if (store.design < DESIGN) {
-            val old = if (store.upgraded) screen else Preset.upgrade(screen, apps.ids)
-            val calm = if (store.design >= 1) old else Preset.calm(old, apps.ids, apps.phone()) ?: old
-            store.upgraded = true
-            val new = if (store.design >= 3) Preset.fill(calm) else Preset.arrange(calm, ranked)
-            store.design = DESIGN
-            if (new != screen) {
-                store.save(new, undoable = screen)
-                screen = new
-            }
-        }
+        screen = store.layout() ?: fresh().also { store.save(it, undoable = null) }
         widgets.tidy(store.widgets())
 
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
@@ -173,6 +150,9 @@ class HomeActivity : Activity(), Blocks.Actions {
         render()
         apps.watch(appChanges)
     }
+
+    /** The screen a new phone starts with. */
+    private fun fresh() = Preset.build(apps.names, apps.phone(), apps.favourites(), ranked)
 
     private var quick = false
     private var touching = false
@@ -2611,8 +2591,7 @@ class HomeActivity : Activity(), Blocks.Actions {
                     change(Focus.first(store.mode, store.layoutOf("") ?: screen, apps.names, ranked))
                     return@link
                 }
-                val fresh = Preset.build(apps.names, apps.favourites())
-                change(Preset.arrange(Preset.calm(fresh, apps.ids, apps.phone()) ?: fresh, ranked))
+                change(fresh())
             }
         }
         fill()
@@ -2800,8 +2779,6 @@ class HomeActivity : Activity(), Blocks.Actions {
             Triple("Rearrange the home screen", "edit move widgets", { it.edit(true) }),
         )
 
-        /** Raise to give existing phones a redesign made from what is on their screen. */
-        const val DESIGN = 4
         const val PHOTO_REQUEST = 71
         const val WALLPAPER_REQUEST = 73
         const val LIVE_REQUEST = 77

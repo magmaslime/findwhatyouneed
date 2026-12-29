@@ -1,11 +1,7 @@
 package com.magmaslime.promptlauncher
 
-import android.Manifest
 import android.annotation.SuppressLint
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -23,15 +19,10 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Build
-import android.provider.CalendarContract
-import android.text.format.DateFormat
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.cos

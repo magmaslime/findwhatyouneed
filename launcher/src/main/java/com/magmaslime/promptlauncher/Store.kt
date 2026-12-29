@@ -91,11 +91,6 @@ class Store(context: Context) {
         get() = prefs.getString("recent", "").orEmpty().split('\u0000').filter { it.isNotEmpty() }
         set(v) = prefs.edit().putString("recent", v.takeLast(5).joinToString("\u0000")).apply()
 
-    /** The [Preset.VERSION] this phone has already been given. */
-    var preset: Int
-        get() = prefs.getInt("preset", 0)
-        set(v) = prefs.edit().putInt("preset", v).apply()
-
     /** Counts opens from this launcher, so Claude can put the apps that matter within reach. */
     fun opened(id: String) {
         val o = read("opens") ?: JSONObject()
@@ -138,16 +133,6 @@ class Store(context: Context) {
     var iconPack: String
         get() = prefs.getString("iconPack", "").orEmpty()
         set(v) = prefs.edit().putString("iconPack", v).apply()
-
-    /** Whether [Preset.upgrade] has been run. */
-    var upgraded: Boolean
-        get() = prefs.getBoolean("upgraded", false)
-        set(v) = prefs.edit().putBoolean("upgraded", v).apply()
-
-    /** The last redesign this phone was given. */
-    var design: Int
-        get() = prefs.getInt("design", 0)
-        set(v) = prefs.edit().putInt("design", v).apply()
 
     /** Widgets on the screen or that undo could bring back. */
     fun widgets(): Set<Int> = Regex("\"widget\":(\\d+)")

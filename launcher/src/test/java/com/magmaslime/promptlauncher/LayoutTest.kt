@@ -17,7 +17,7 @@ class LayoutTest {
         JSONObject("""{"theme":{},"pages":[{"cols":4,"rows":4,"items":[$items]}],"dock":["a"],"gestures":{"swipeUp":"drawer"}}""")
 
     @Test fun roundTrip() {
-        val start = Preset.build(known.associateWith { it }, listOf("a", "b"))
+        val start = Preset.build(known.associateWith { it }, null, listOf("a", "b"), emptyList())
         val back = Layout.parse(start.toJson(), known)
         assertEquals(emptyList<String>(), back.problems)
         assertEquals(start, back.layout)
@@ -165,11 +165,13 @@ class LayoutTest {
     }
 
     @Test fun stacksSurviveSaving() {
-        val l = Preset.arrange(Layout(Theme(tint = "#FF6EA8FF"), listOf(Page(4, 6, emptyList())), emptyList(), mapOf("swipeUp" to "drawer", "swipeDown" to "ask", "doubleTap" to "lock")), emptyList())
+        val l = Layout(
+            Theme(tint = "#FF6EA8FF"), listOf(Page(4, 6, listOf(Item("stack", 0, 0, 2, 2, cards = listOf("weather", "rings")), Item("countdown", 2, 0, 2, 2, format = "2027-03-31")))),
+            emptyList(), mapOf("swipeUp" to "drawer", "swipeDown" to "ask", "doubleTap" to "lock"),
+        )
         val back = Layout.parse(l.toJson(), null)
         assertEquals(emptyList<String>(), back.problems)
         assertEquals(l, back.layout)
-        assertEquals("weather", l.pages[2].items[0].type)
     }
 
     @Test fun agendaPicksWhatIsNext() {
@@ -182,38 +184,26 @@ class LayoutTest {
         assertTrue("the end of an all-day event is not part of it", !trip.on(java.time.LocalDate.of(2026, 12, 24)))
     }
 
-    @Test fun arrangeKeepsEverythingChosen() {
-        val apps = ('a'..'l').map { "$it" }
-        val first = Page(4, 6, listOf(Item("hero", 0, 0, 4, 2)))
-        val second = Page(4, 6, listOf(Item("weather", 0, 0, 2, 2), Item("rings", 2, 0, 2, 2)) +
-            apps.mapIndexed { i, a -> Item("app", i % 4, 2 + i / 4, 1, 1, app = a) } + Item("folder", 0, 5, 1, 1, text = "Japan", apps = listOf("x", "y")))
-        val third = Page(4, 6, listOf(Item("widget", 0, 0, 4, 2, widget = 7), Item("photo", 0, 2, 2, 2, text = "content://x"), Item("photo", 2, 2, 2, 2)))
-        val old = Layout(Theme(), listOf(first, second, third), listOf("p"), emptyMap())
-        val new = Preset.arrange(old, listOf("f", "b"))
-        assertEquals(first, new.pages[0])
-        assertEquals("calendar", new.pages[1].items[0].type)
-        assertEquals(listOf("f", "b", "a", "c"), new.pages[1].items.mapNotNull { it.app })
-        assertEquals(listOf("Everyday", "Japan"), new.pages[1].items.filter { it.w == 2 }.map { it.text })
-        assertEquals(Edit.apps(old).toSet(), Edit.apps(new).toSet())
-        val rest = new.pages.drop(2).flatMap { it.items }
-        assertEquals(7, rest.single { it.type == "widget" }.widget)
-        assertEquals("content://x", rest.single { it.type == "photo" }.text)
-        for (p in new.pages) p.items.forEachIndexed { i, it -> assertTrue("$it", p.fits(it, i)) }
-        assertEquals("a second time changes nothing", new, Preset.arrange(new, listOf("f", "b")))
-    }
-
-    @Test fun fillKeepsWhatWasPicked() {
-        val page = Page(4, 6, emptyList())
-        fun with(vararg i: Item) = Layout(Theme(), listOf(page, page, page.copy(items = i.toList())), emptyList(), emptyMap())
-        // The phone's third page: nothing picked by hand, so it is replaced.
-        val full = Preset.fill(with(Item("stack", 0, 0, 2, 2, cards = listOf("weather", "countdown")), Item("controls", 0, 2, 4, 1))).pages[2]
-        assertEquals("every cell is used", 28, full.items.sumOf { it.w * it.h })
-        full.items.forEachIndexed { i, it -> assertTrue(full.fits(it, i)) }
-        val widget = Item("widget", 0, 3, 4, 2, widget = 5)
-        val kept = Preset.fill(with(widget)).pages[2]
-        assertEquals(widget, kept.items[0])
-        assertTrue(kept.items.size > 2)
-        kept.items.forEachIndexed { i, it -> assertTrue(kept.fits(it, i)) }
-        assertEquals("2027-03-31", Preset.fill(with(Item("countdown", 0, 0, 2, 2, format = "2027-03-31"))).pages[2].items.single { it.type == "countdown" }.format)
+    /** Whatever is installed: nothing twice, nothing on top of something else, and the apps used most lie loose. */
+    @Test fun aNewPhoneGetsAFinishedScreen() {
+        val mine = listOf("com.whatsapp", "com.ichi2.anki", "com.substack.app", "com.medium.reader", "com.anthropic.claude", "com.brave.browser", "com.facebook.orca", "dialer", "jp.a", "jp.b", "x", "y")
+        val r = kotlin.random.Random(3)
+        val some = List(200) { mine.filter { r.nextBoolean() }.toSet() } + listOf(emptySet(), mine.toSet())
+        for (apps in some) {
+            val ranked = mine.shuffled(r)
+            val l = Preset.build(apps.associateWith { it }, "dialer".takeIf { it in apps }, listOf("x", "y").filter { it in apps }, ranked)
+            assertEquals(l, Layout.parse(l.toJson(), apps).also { assertEquals(emptyList<String>(), it.problems) }.layout)
+            val all = l.dock + l.pages.flatMap { p -> p.items.flatMap { listOfNotNull(it.app) + it.apps } }
+            assertEquals("$apps", all.distinct(), all)
+            val loose = l.pages[1].items.mapNotNull { it.app }
+            assertEquals(loose.sortedBy { ranked.indexOf(it) }, loose)
+        }
+        val l = Preset.build(mine.associateWith { it }, "dialer", listOf("x", "y"), listOf("com.medium.reader", "com.whatsapp"))
+        assertEquals(listOf("dialer", "com.facebook.orca", "com.brave.browser"), l.dock)
+        assertEquals(listOf("com.medium.reader", "com.whatsapp", "com.anthropic.claude", "com.ichi2.anki"), l.pages[1].items.mapNotNull { it.app })
+        assertEquals(listOf("com.substack.app"), l.pages[1].items.single { it.text == "Everyday" }.apps)
+        assertEquals(listOf("jp.a", "jp.b"), l.pages[1].items.single { it.text == "Japan" }.apps)
+        assertEquals("every cell is used", 28, l.pages[2].items.sumOf { it.w * it.h })
+        assertEquals("a phone that has none of them", listOf("dialer", "x", "y"), Preset.build(listOf("dialer", "x", "y", "z").associateWith { it }, "dialer", listOf("x", "y"), emptyList()).dock)
     }
 }

@@ -90,12 +90,6 @@ class EditTest {
         assertEquals(listOf("morning", "often", "once", "longAgo"), Usage.rank(opens, now))
     }
 
-    @Test fun upgradeAddsSuggestionsOnce() {
-        val up = Preset.upgrade(start, emptySet())
-        assertEquals(1, up.pages[0].items.count { it.type == "suggestions" })
-        assertEquals(up, Preset.upgrade(up, emptySet()))
-    }
-
     /** Thousands of random moves must never lose an app or leave an overlap. */
     @Test fun randomMovesKeepEverything() {
         val r = Random(7)

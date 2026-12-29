@@ -108,14 +108,20 @@ class HomeActivityTest {
             Intent(Intent.ACTION_BATTERY_CHANGED).putExtra(BatteryManager.EXTRA_LEVEL, 80).putExtra(BatteryManager.EXTRA_SCALE, 100),
         )
         // Most tests move things about on a page full of apps.
-        store().save(Preset.build(names.associateBy { "app.${it.lowercase()}" }.toSortedMap(), emptyList()), null)
-        store().preset = Preset.VERSION
-        store().upgraded = true
-        store().design = 99
+        store().save(crowded(), null)
         // Android's question about the place would come in between.
         Weather.asked(app)
         launch()
     }
+
+    private val ids = names.map { "app.${it.lowercase()}" }.sorted()
+
+    private fun crowded() = Layout(
+        Theme(background = "#00000000", accent = "#FF3B30", iconShape = "rounded"),
+        listOf(Page(4, 6, listOf(Item("calendar", 0, 0, 2, 2), Item("analog", 2, 0, 2, 2)) +
+            ids.take(8).mapIndexed { i, id -> Item("app", i % 4, 2 + i / 4, 1, 1, app = id) } + Item("suggestions", 0, 5, 4, 1))),
+        emptyList(), mapOf("swipeUp" to "drawer", "swipeDown" to "search", "doubleTap" to "ask"),
+    )
 
     /** Where the weather is asked for; nobody answers there unless a test puts a [service] in its place. */
     private var base = "http://127.0.0.1:1"
@@ -769,15 +775,12 @@ class HomeActivityTest {
         val all = names.map { "app.${it.lowercase()}" }
         val start = Layout(
             Theme(iconShape = "rounded", labels = false),
-            listOf(Page(4, 6, listOf(Item("stack", 0, 0, 2, 2, cards = listOf("weather", "calendar")), Item("rings", 2, 0, 2, 2), Item("folder", 0, 2, 1, 1, text = "Big", apps = all), Item("countdown", 2, 2, 2, 2), Item("breathe", 2, 4, 2, 2)))),
+            listOf(Page(4, 6, listOf(Item("stack", 0, 0, 2, 2, cards = listOf("weather", "calendar")), Item("rings", 2, 0, 2, 2), Item("folder", 0, 2, 1, 1, text = "Big", apps = all), Item("countdown", 2, 2, 2, 2), Item("breathe", 2, 4, 2, 2))), Page(4, 6, listOf(Item("calendar", 0, 0, 4, 2)))),
             emptyList(), mapOf("swipeUp" to "drawer"),
         )
         store().save(start, null)
-        store().design = 1
         controller.destroy()
         launch()
-        assertEquals(listOf(1, 2), saved().pages.indices.drop(1))
-        assertEquals("calendar", items(1)[0].type)
         val stack = find { it is StackView } as StackView
         val (x, y) = centre(stack)
         touch(x, y + 60, x, y - 160)
@@ -910,9 +913,7 @@ class HomeActivityTest {
 
         controller.destroy()
         app.getSharedPreferences("launcher", 0).edit().clear().commit()
-        store().save(Preset.build(names.associateBy { "app.${it.lowercase()}" }.toSortedMap(), emptyList()).copy(dock = listOf("app.maps")), null)
-        store().preset = Preset.VERSION
-        store().design = 99
+        store().save(crowded().copy(dock = listOf("app.maps")), null)
         launch()
         answer("Restore a backup")
         val dialog = ShadowAlertDialog.getLatestDialog() as AlertDialog
@@ -1474,7 +1475,7 @@ class HomeActivityTest {
         assertEquals(android.provider.Settings.ACTION_HOME_SETTINGS, shadowOf(home).nextStartedActivity.action)
     }
 
-    /** Renders the preset for a given set of apps: LAYOUT=<folder with apps.txt, one app id per word>. */
+    /** Renders the first screen for a given set of apps: LAYOUT=<folder with apps.txt, one app id per word>. */
     @Test fun customLayout() {
         val folder = File(System.getenv("LAYOUT") ?: return)
         val service = shadowOf(app.getSystemService(LauncherApps::class.java))
@@ -1485,11 +1486,8 @@ class HomeActivityTest {
             service.addActivity(Process.myUserHandle(), info)
         }
         controller.destroy()
-        // As the phone was before the update.
-        val old = Preset.build(ids.associateWith { it }, emptyList())
-            .copy(dock = listOf("com.facebook.orca", "io.github.aedev.flow", "jp.naver.line.android", "com.brave.browser", "com.anthropic.claude"))
-        store().save(old, null)
-        store().design = 0
+        // Nothing saved, as on a new phone.
+        prefs().edit().remove("layout").commit()
         shadowOf(app.getSystemService(android.os.BatteryManager::class.java)).setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY, 89)
         weather("Tokyo", 61)
         val used = shadowOf(app.getSystemService(android.app.usage.UsageStatsManager::class.java))
@@ -1502,7 +1500,6 @@ class HomeActivityTest {
         }
         launch()
         assertEquals(listOf("com.samsung.android.dialer", "com.facebook.orca", "com.brave.browser"), saved().dock)
-        assertEquals(Edit.apps(old) - Edit.apps(saved()), emptySet<String>())
         Badges.show(mapOf("com.facebook.orca" to 1, "com.brave.browser" to 2))
         settle()
         shot("9-custom")
@@ -1563,7 +1560,7 @@ class HomeActivityTest {
     }
 
     private fun relaunchCalm() {
-        store().save(Preset.calm(store().layout()!!, names.map { "app.${it.lowercase()}" }.toSet(), "app.phone")!!, null)
+        store().save(Preset.build(ids.associateWith { it }, "app.phone", emptyList(), emptyList()), null)
         controller.destroy()
         launch()
     }

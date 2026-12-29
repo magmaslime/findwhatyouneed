@@ -39,7 +39,7 @@ class FocusTest {
 
     @Test fun firstScreensAreValid() {
         val names = listOf("com.ichi2.anki", "com.anthropic.claude", "com.sec.android.app.clockpackage", "com.spotify.music", "com.discord").associateWith { it }
-        val everyday = Preset.build(names, emptyList())
+        val everyday = Preset.build(names, null, emptyList(), emptyList())
         for (m in Focus.MODES) {
             val l = Focus.first(m.id, everyday, names, listOf("com.discord"))
             assertTrue(m.id, Layout.parse(l.toJson(), names.keys).problems.isEmpty())
