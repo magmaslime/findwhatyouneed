@@ -16,7 +16,6 @@ import android.widget.FrameLayout
 @SuppressLint("ViewConstructor")
 class PageView(context: Context, val page: Page, private val editing: Boolean, build: (Item) -> FrameLayout) : ViewGroup(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val unit = resources.displayMetrics.density
     private var glow: RectF? = null
     private var glowRadius = 0f
 
@@ -96,29 +95,27 @@ private class Badge(context: Context) : View(context) {
     }
 }
 
+private val FrameLayout.badge get() = (0 until childCount).map { getChildAt(it) }.firstOrNull { it is Badge }
+
 fun FrameLayout.addBadge() {
     clipChildren = false
     clipToPadding = false
-    val size = (23 * resources.displayMetrics.density).toInt()
+    val size = dp(23)
     // In front of cards, which are lifted off the page.
-    addView(Badge(context).apply { translationZ = 30 * resources.displayMetrics.density }, FrameLayout.LayoutParams(size, size))
+    addView(Badge(context).apply { translationZ = 30 * unit }, FrameLayout.LayoutParams(size, size))
 }
 
 /** Moves the badge onto the corner of the icon. Call after layout. */
 fun FrameLayout.placeBadge() {
-    val badge = (0 until childCount).map { getChildAt(it) }.firstOrNull { it is Badge } ?: return
+    val badge = badge ?: return
     val r = Rect(0, 0, anchor.width, anchor.height)
     if (anchor !== this) offsetDescendantRectToMyCoords(anchor, r)
     badge.translationX = r.left - badge.left - badge.width * 0.35f
     badge.translationY = r.top - badge.top - badge.height * 0.35f
 }
 
-fun FrameLayout.badgeCentre(): Pair<Float, Float>? {
-    val b = (0 until childCount).map { getChildAt(it) }.firstOrNull { it is Badge } ?: return null
-    val p = IntArray(2)
-    b.getLocationInWindow(p)
-    return p[0] + b.width / 2f to p[1] + b.height / 2f
-}
+/** The middle of the badge in the window, or null while there is none. */
+fun FrameLayout.badgeCentre(): Pair<Float, Float>? = badge?.inWindow()?.let { it.centerX() to it.centerY() }
 
 /** The gentle shake that shows things can be moved. Runs only while the view is on screen. */
 fun View.wiggle(angle: Float, seed: Int) {

@@ -20,8 +20,7 @@ class FolderGrid(context: Context, private val actions: Actions) : ViewGroup(con
         fun remove(app: String)
     }
 
-    private val unit = resources.displayMetrics.density
-    private val rowHeight = (102 * unit).toInt()
+    private val rowHeight = dp(102)
     private val frames = HashMap<String, FrameLayout>()
     private var editing = false
     private var glide = false
@@ -32,8 +31,7 @@ class FolderGrid(context: Context, private val actions: Actions) : ViewGroup(con
     init {
         clipChildren = false
         clipToPadding = false
-        val side = (12 * unit).toInt()
-        setPadding(side, (16 * unit).toInt(), side, (8 * unit).toInt())
+        setPadding(dp(12), dp(16), dp(12), dp(8))
     }
 
     /** [hidden] is the app being carried, which leaves a gap. */
@@ -77,9 +75,7 @@ class FolderGrid(context: Context, private val actions: Actions) : ViewGroup(con
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w)
         val cell = (width - paddingLeft - paddingRight) / COLUMNS
-        for (f in frames.values) f.measure(
-            MeasureSpec.makeMeasureSpec(cell, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((94 * unit).toInt(), MeasureSpec.EXACTLY),
-        )
+        for (f in frames.values) f.measure(MeasureSpec.makeMeasureSpec(cell, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(94), MeasureSpec.EXACTLY))
         setMeasuredDimension(width, heightFor(order.size))
     }
 
@@ -121,10 +117,10 @@ class FolderGrid(context: Context, private val actions: Actions) : ViewGroup(con
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (!editing) return true
-            val here = IntArray(2).also { getLocationInWindow(it) }
+            val here = inWindow()
             // Badges stick out over neighbouring cells, so all are checked.
             frames.entries.firstOrNull { (_, f) ->
-                f.badgeCentre()?.let { (x, y) -> hypot(x - here[0] - e.x, y - here[1] - e.y) < 20 * unit } == true
+                f.badgeCentre()?.let { (x, y) -> hypot(x - here.left - e.x, y - here.top - e.y) < 20 * unit } == true
             }?.let { actions.remove(it.key) }
             return true
         }

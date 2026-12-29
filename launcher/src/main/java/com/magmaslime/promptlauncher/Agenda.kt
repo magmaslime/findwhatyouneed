@@ -23,10 +23,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.time.temporal.WeekFields
-import java.util.Collections
 import java.util.Date
 import java.util.Locale
-import java.util.WeakHashMap
 import kotlin.concurrent.thread
 
 data class Event(val title: String, val place: String, val start: LocalDateTime, val end: LocalDateTime, val allDay: Boolean, val color: Int) {
@@ -43,16 +41,16 @@ object Agenda {
     var loaded = false
         private set
     private var at = 0L
-    private val views: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+    private val views = Watchers()
 
-    fun attach(v: View) { views += v }
+    fun attach(v: View) = views.add(v)
 
     fun allowed(c: Context) = c.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
     /** Makes the next drawing read the calendar again. */
     fun forget() {
         at = 0
-        views.forEach { it.invalidate() }
+        views.redraw()
     }
 
     @Volatile private var changed = false
@@ -88,7 +86,7 @@ object Agenda {
                 if (got != null) {
                     events = got
                     loaded = true
-                    views.forEach { it.invalidate() }
+                    views.redraw()
                 }
             }
         }
@@ -148,8 +146,6 @@ object Agenda {
  */
 @SuppressLint("ViewConstructor")
 class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60_000) {
-    private val medium get() = Face.medium
-
     init {
         Agenda.attach(this)
     }
@@ -162,22 +158,16 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
         card(canvas, p.card, p.low)
         val w = width.toFloat()
         val h = height.toFloat()
-        val dp = resources.displayMetrics.density
-        val wide = w > h * 1.4f && h > 60 * dp
+        val wide = w > h * 1.4f && h > 60 * unit
         // Text keeps its size however big the card is; only small previews shrink it.
-        val u = dp * minOf(1f, w / ((if (wide) 330 else 150) * dp))
+        val u = unit * minOf(1f, w / ((if (wide) 330 else 150) * unit))
         val pad = 16 * u
         val now = LocalDateTime.now()
         val today = now.toLocalDate()
         val coming = Agenda.coming(Agenda.events, now)
 
-        fun text(words: String, x: Float, y: Float, size: Float, colour: Int, room: Float, face: Typeface = medium) {
-            paint.color = colour
-            paint.typeface = face
-            paint.textSize = size * u
-            paint.textAlign = Paint.Align.LEFT
-            canvas.fit(words, x, y, room, paint)
-        }
+        fun text(words: String, x: Float, y: Float, size: Float, colour: Int, room: Float, face: Typeface = Face.medium) =
+            canvas.fit(words, x, y, room, paint.lettering(size * u, colour, face))
 
         /** Events from [y] down to [bottom], as many as fit. Returns how many that was. */
         fun list(x: Float, y: Float, room: Float, bottom: Float): Int {
@@ -199,7 +189,7 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
                 paint.color = e.color
                 canvas.drawRoundRect(x, top, x + 3.5f * u, top + 31 * u, 2 * u, 2 * u, paint)
                 text(e.title, x + 10 * u, top + 12.5f * u, 14f, p.text, room - 10 * u)
-                val more = if (e.place.isNotEmpty() && w > 260 * dp) " · " + e.place else ""
+                val more = if (e.place.isNotEmpty() && w > 260 * unit) " · " + e.place else ""
                 text(Agenda.time(context, d, e, now) + more, x + 10 * u, top + 28 * u, 12f, p.faint, room - 10 * u, Face.regular)
                 top += 39 * u
                 shown++
@@ -215,13 +205,8 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
             val rows = (lead + today.lengthOfMonth() + 6) / 7
             val col = across / 7
             val row = (bottom - y) / (rows + 1)
-            paint.textAlign = Paint.Align.CENTER
-            paint.typeface = medium
-            paint.textSize = 11 * u
-            for (i in 0L..6L) {
-                paint.color = p.faint
-                canvas.drawText(week.plus(i).getDisplayName(TextStyle.NARROW, Locale.getDefault()), x + col * (i + 0.5f), y + row * 0.5f + 4 * u, paint)
-            }
+            paint.lettering(11 * u, p.faint, align = Paint.Align.CENTER)
+            for (i in 0L..6L) canvas.drawText(week.plus(i).getDisplayName(TextStyle.NARROW, Locale.getDefault()), x + col * (i + 0.5f), y + row * 0.5f + 4 * u, paint)
             for (d in 1..today.lengthOfMonth()) {
                 val at = lead + d - 1
                 val cx = x + col * (at % 7 + 0.5f)
@@ -254,7 +239,7 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
                 text("$weekday ${today.dayOfMonth}", x, pad + 11 * u, 14f, p.text, room)
                 list(x, pad + 25 * u, room, h - pad * 0.8f)
             }
-            h > w * 1.4f || w > 260 * dp -> {
+            h > w * 1.4f || w > 260 * unit -> {
                 text(weekday, pad, pad + 11 * u, 14f, accent, w - 2 * pad)
                 text(date, pad, pad + 37 * u, 24f, p.text, w - 2 * pad)
                 val half = pad + 50 * u + (h - 2 * pad - 50 * u) * 0.52f
@@ -266,13 +251,7 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
                 text(date, pad, pad + 36 * u, 22f, p.text, w - 2 * pad)
                 val shown = list(pad, pad + 52 * u, w - 2 * pad, h - pad * 0.7f)
                 val rest = coming.size - shown
-                if (shown > 0 && rest > 0) {
-                    paint.typeface = medium
-                    paint.textSize = 11 * u
-                    paint.textAlign = Paint.Align.RIGHT
-                    paint.color = p.faint
-                    canvas.drawText("+$rest", w - pad, pad + 11 * u, paint)
-                }
+                if (shown > 0 && rest > 0) canvas.drawText("+$rest", w - pad, pad + 11 * u, paint.lettering(11 * u, p.faint, align = Paint.Align.RIGHT))
             }
         }
         contentDescription = "$weekday, $date" + coming.take(3).joinToString("") { (d, e) -> ". ${e.title}, ${Agenda.time(context, d, e, now)}" }

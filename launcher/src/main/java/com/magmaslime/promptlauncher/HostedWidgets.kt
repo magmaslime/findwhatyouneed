@@ -10,7 +10,6 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.TextView
 import kotlin.math.ceil
 
 /** Other apps' widgets. Adding one can take two stops: Android's permission question and the widget's own set-up screen. */
@@ -41,17 +40,12 @@ class HostedWidgets(private val activity: Activity, private val onReady: (Item) 
     fun view(id: Int): View {
         val info = quietly { manager.getAppWidgetInfo(id) }
         val made = if (info == null) null else views[id] ?: quietly { host.createView(activity.applicationContext, id, info) }
-        if (made == null) return TextView(activity).apply {
-            text = "This widget is no longer available"
-            gravity = Gravity.CENTER
-            setTextColor(0xB3FFFFFF.toInt())
-        }
+        if (made == null) return activity.words("This widget is no longer available", 14f, 0xB3FFFFFF.toInt()).apply { gravity = Gravity.CENTER }
         (made.parent as? ViewGroup)?.removeView(made)
         if (views.put(id, made) == null) made.addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
             if (r - l != or - ol || b - t != ob - ot) {
-                val d = v.resources.displayMetrics.density
-                val w = ((r - l) / d).toInt()
-                val h = ((b - t) / d).toInt()
+                val w = ((r - l) / v.unit).toInt()
+                val h = ((b - t) / v.unit).toInt()
                 @Suppress("DEPRECATION")
                 v.post { quietly { made.updateAppWidgetSize(null, w, h, w, h) } }
             }

@@ -10,6 +10,7 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -68,7 +69,7 @@ abstract class Tile(context: Context, private val every: Long) : View(context) {
         val r = context.corner(minOf(width, height).toFloat())
         canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
         paint.shader = null
-        canvas.rim(0f, 0f, width.toFloat(), height.toFloat(), r, resources.displayMetrics.density)
+        canvas.rim(0f, 0f, width.toFloat(), height.toFloat(), r, unit)
     }
 
     /** Draws with everything kept inside the card's corners. */
@@ -85,9 +86,35 @@ abstract class Tile(context: Context, private val every: Long) : View(context) {
     private val shape = Path()
 }
 
+/** A card that stays low however tall its place is, in the middle of it. */
+abstract class Bar(context: Context) : View(context) {
+    protected val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Where the card is within the view. */
+    protected val area = RectF()
+
+    init {
+        lift { area.round(it) }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, was: Int, wasHigh: Int) {
+        val half = minOf(h.toFloat(), 88 * unit) / 2
+        area.set(0f, h / 2f - half, w.toFloat(), h / 2f + half)
+    }
+
+    /** The card itself, painted with a shader from its top to its bottom, or towards its lower right corner. */
+    protected fun card(canvas: Canvas, colour: Int, low: Int, slant: Boolean = false) {
+        paint.color = colour
+        paint.shader = LinearGradient(0f, area.top, if (slant) area.right else 0f, area.bottom, colour, low, Shader.TileMode.CLAMP)
+        val r = context.corner(area.height())
+        canvas.drawRoundRect(area, r, r, paint)
+        paint.shader = null
+        canvas.rim(area.left, area.top, area.right, area.bottom, r, unit)
+    }
+}
+
 /** A soft shadow under the part of a view that [area] gives. */
 fun View.lift(area: (Rect) -> Unit) {
-    val d = resources.displayMetrics.density
     outlineProvider = object : ViewOutlineProvider() {
         private val r = Rect()
         override fun getOutline(v: View, o: Outline) {
@@ -95,7 +122,7 @@ fun View.lift(area: (Rect) -> Unit) {
             if (!r.isEmpty) o.setRoundRect(r, v.context.corner(minOf(r.width(), r.height()).toFloat()))
         }
     }
-    elevation = 6 * d
+    elevation = 6 * unit
     if (Build.VERSION.SDK_INT >= 28) {
         outlineSpotShadowColor = 0x8C000000.toInt()
         outlineAmbientShadowColor = 0x8C000000.toInt()
@@ -120,13 +147,13 @@ fun Context.frosted(corner: Float, smoky: Boolean = whiteBehind) = GradientDrawa
     GradientDrawable.Orientation.TOP_BOTTOM, if (smoky) intArrayOf(0x14000000, 0x1F000000) else intArrayOf(0x66FFFFFF, 0x3DFFFFFF),
 ).apply {
     cornerRadius = corner
-    setStroke(maxOf(1, (resources.displayMetrics.density * 0.7f).toInt()), if (smoky) 0x14000000 else 0x4DFFFFFF)
+    setStroke(maxOf(1, (unit * 0.7f).toInt()), if (smoky) 0x14000000 else 0x4DFFFFFF)
 }
 
 /** Every card has the corners the phone gives its own widgets; only small previews have tighter ones. */
 fun Context.corner(side: Float): Float {
     val own = if (Build.VERSION.SDK_INT >= 31) resources.getDimension(android.R.dimen.system_app_widget_background_radius) else 0f
-    return minOf(if (own > 0) own else 28 * resources.displayMetrics.density, side * 0.32f)
+    return minOf(if (own > 0) own else 28 * unit, side * 0.32f)
 }
 
 /** One set of colours for all cards, light or dark along with the phone. */
@@ -137,13 +164,6 @@ class Palette(val card: Int, val low: Int, val text: Int, val faint: Int, val fi
         fun of(c: Context) = if (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) NIGHT else DAY
     }
 }
-
-/** As much of [words] as there is [room] for. */
-fun Paint.short(words: String, room: Float) =
-    if (measureText(words) <= room) words else words.take(breakText(words, true, (room - measureText("…")).coerceAtLeast(0f), null)).trimEnd() + "…"
-
-/** Draws [words] left aligned, shortened to [room]. */
-fun Canvas.fit(words: String, x: Float, y: Float, room: Float, paint: Paint) = drawText(paint.short(words, room), x, y, paint)
 
 /** A clock whose marks follow the edge of the card. */
 @SuppressLint("ViewConstructor")
@@ -167,10 +187,7 @@ class ClockTile(context: Context) : Tile(context, 1000) {
             paint.strokeWidth = s * (if (hour) 0.013f else 0.008f)
             canvas.drawLine(c + x * r, c + y * r, c + x * (r - long), c + y * (r - long), paint)
         }
-        paint.color = p.text
-        paint.textAlign = Paint.Align.CENTER
-        paint.typeface = Face.medium
-        paint.textSize = s * 0.105f
+        paint.lettering(s * 0.105f, p.text, align = Paint.Align.CENTER)
         val drop = -(paint.ascent() + paint.descent()) / 2
         for (h in listOf(3, 6, 9, 12)) {
             val a = Math.PI * h / 6
@@ -226,9 +243,6 @@ class Hero(context: Context, ink: Int) : FrameLayout(context) {
 /** The time as poster lettering: hours solid, minutes in outline, with the date above. */
 @SuppressLint("ViewConstructor")
 class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) {
-    private val heavy get() = Face.black
-    private val medium get() = Face.medium
-
     init {
         elevation = 0f // lettering straight on the wallpaper, without a card
     }
@@ -247,7 +261,7 @@ class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) 
         val w = width.toFloat()
         val h = height.toFloat()
         // Sized by the widest digits, so the lettering doesn't jump from minute to minute.
-        paint.typeface = heavy
+        paint.typeface = Face.black
         paint.letterSpacing = -0.04f
         paint.textSize = 100f
         size = minOf(100 * w * 0.94f / paint.measureText("00 00"), h * 0.74f)
@@ -262,13 +276,10 @@ class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) 
         val hours = SimpleDateFormat(if (DateFormat.is24HourFormat(context)) "HH" else "h", Locale.getDefault()).format(now)
         val minutes = SimpleDateFormat("mm", Locale.getDefault()).format(now)
         val date = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM"), Locale.getDefault()).format(now)
-        paint.color = ink
+        paint.lettering(size, ink, Face.black)
         paint.style = Paint.Style.FILL
-        paint.textAlign = Paint.Align.LEFT
-        paint.typeface = heavy
         paint.letterSpacing = -0.04f
-        paint.textSize = size
-        val left = 14 * resources.displayMetrics.density // in line with the icons below
+        val left = 14 * unit // in line with the icons below
         canvas.drawText(hours, left, base, paint)
         val next = left + paint.measureText(hours) + size * 0.13f
         paint.style = Paint.Style.STROKE
@@ -280,10 +291,9 @@ class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) 
         outline.op(outline, Path.Op.UNION)
         canvas.drawPath(outline, paint)
 
+        paint.lettering(small, ink)
         paint.style = Paint.Style.FILL
         paint.letterSpacing = 0f
-        paint.typeface = medium
-        paint.textSize = small
         canvas.drawText(date, left + size * 0.03f, base - tall - small * 0.9f, paint)
         contentDescription = "$hours:$minutes, $date"
     }
@@ -292,7 +302,6 @@ class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) 
 /** What the weather is doing, and below that where, and the one thing worth knowing next. */
 @SuppressLint("ViewConstructor")
 class WeatherLine(context: Context, private val ink: Int) : View(context) {
-    private val unit = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var reach = 0f
 
@@ -308,9 +317,7 @@ class WeatherLine(context: Context, private val ink: Int) : View(context) {
         val left = 14 * unit + small * 0.17f
         val room = width - 8 * unit
         val first = small * 1.45f
-        paint.color = ink
-        paint.typeface = Face.medium
-        paint.textSize = small
+        paint.lettering(small, ink)
         if (n == null) {
             // Nothing is said while it is still being asked.
             val words = if (Weather.busy) "" else "Tap for the weather"
@@ -328,7 +335,11 @@ class WeatherLine(context: Context, private val ink: Int) : View(context) {
         val next = maxOf(small * 0.66f, 11 * unit)
         val second = first + next * 1.65f
         val low = second + next * 0.3f > height
-        val more = if (Weather.hint(context)) "Tap to use your location" else if (Weather.waited(context) && Weather.finding(context)) "Finding out where you are…" else Weather.astray?.words ?: n.line(context)
+        val more = when {
+            Weather.hint(context) -> "Tap to use your location"
+            Weather.waited(context) && Weather.finding(context) -> "Finding out where you are…"
+            else -> Weather.astray?.words ?: n.line(context)
+        }
         contentDescription = "$degrees ${n.words}, ${n.city}. $more"
         // On a clock one row high there is only room for one line.
         val words = if (low) "${n.words}  ·  ${n.city}" else n.words
@@ -367,16 +378,13 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
         paint.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), top, bottom, Shader.TileMode.CLAMP)
         card(canvas, Color.WHITE)
         if (n != null) inside(canvas) { Sky.air(canvas, paint, width.toFloat(), height.toFloat(), n) }
-        paint.color = Color.WHITE
-        paint.textAlign = Paint.Align.LEFT
         contentDescription = if (n == null) "Weather" else "${n.city}, ${n.degrees}° ${n.words}"
         if (width > height * 1.4f && n != null) {
             week(canvas, n)
             return
         }
         fun text(words: String, size: Float, y: Float, face: Typeface = Face.medium) {
-            paint.typeface = face
-            paint.textSize = s * size
+            paint.lettering(s * size, Color.WHITE, face)
             val w = paint.measureText(words)
             if (w > s * 0.8f) paint.textSize *= s * 0.8f / w
             canvas.drawText(words, s * 0.11f, s * y, paint)
@@ -389,33 +397,28 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
             return
         }
         text(n.words, 0.085f, 0.77f)
-        text(Weather.astray?.words ?: n.stale ?: "H ${n.high}°  L ${n.low}°", 0.085f, 0.88f)
+        text(range(n), 0.085f, 0.88f)
         Sky.draw(canvas, n.code, n.day, s * 0.76f, s * 0.42f, s * 0.28f)
     }
+
+    /** The day's highest and lowest, or why they can't be relied on. */
+    private fun range(n: Weather.Now) = Weather.astray?.words ?: n.stale ?: "H ${n.high}°  L ${n.low}°"
 
     /** Now on the left, what it's doing on the right, and the coming days below. */
     private fun week(canvas: Canvas, n: Weather.Now) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val u = resources.displayMetrics.density * minOf(1f, w / (330 * resources.displayMetrics.density))
+        val u = unit * minOf(1f, w / (330 * unit))
         val pad = 16 * u
-        val medium = Face.medium
-        fun text(words: String, x: Float, y: Float, size: Float, align: Paint.Align, face: Typeface = medium) {
-            paint.color = Color.WHITE
-            paint.typeface = face
-            paint.textSize = size * u
-            paint.textAlign = align
-            canvas.drawText(words, x, y, paint)
-        }
-        paint.typeface = medium
-        paint.textSize = 15 * u
-        val city = paint.short(n.city, w - 2 * pad - 70 * u)
+        fun text(words: String, x: Float, y: Float, size: Float, align: Paint.Align, face: Typeface = Face.medium) =
+            canvas.drawText(words, x, y, paint.lettering(size * u, Color.WHITE, face, align))
+        val city = paint.lettering(15 * u, Color.WHITE).short(n.city, w - 2 * pad - 70 * u)
         text(city, pad, pad + 12 * u, 15f, Paint.Align.LEFT)
         if (n.here) Sky.arrow(canvas, pad + paint.measureText(city) + 11 * u, pad + 7 * u, 10 * u, Color.WHITE)
         text("${n.degrees}°", pad, pad + 54 * u, 42f, Paint.Align.LEFT, Face.light)
         Sky.draw(canvas, n.code, n.day, w - pad - 19 * u, pad + 13 * u, 38 * u)
         text(n.words, w - pad, pad + 51 * u, 14f, Paint.Align.RIGHT)
-        text(Weather.astray?.words ?: n.stale ?: "H ${n.high}°  L ${n.low}°", w - pad, pad + 68 * u, 13f, Paint.Align.RIGHT)
+        text(range(n), w - pad, pad + 68 * u, 13f, Paint.Align.RIGHT)
         val days = n.days.take(5)
         paint.color = 0x2EFFFFFF
         if (days.isNotEmpty()) canvas.drawRect(pad, h - pad - 73 * u, w - pad, h - pad - 72 * u, paint)
@@ -455,7 +458,6 @@ class RingsTile(context: Context) : Tile(context, 60_000) {
         val x = s / 2
         val y = s * 0.4f
         paint.strokeCap = Paint.Cap.ROUND
-        paint.textAlign = Paint.Align.CENTER
         rings.forEachIndexed { i, (name, part, colour) ->
             val r = s * (0.285f - 0.083f * i)
             paint.style = Paint.Style.STROKE
@@ -468,12 +470,8 @@ class RingsTile(context: Context) : Tile(context, 60_000) {
 
             paint.style = Paint.Style.FILL
             val at = s * (0.21f + 0.29f * i)
-            paint.typeface = Face.medium
-            paint.textSize = s * 0.08f
-            canvas.drawText("${(part * 100).toInt()}%", at, s * 0.845f, paint)
-            paint.color = p.faint
-            paint.textSize = s * 0.064f
-            canvas.drawText(name, at, s * 0.925f, paint)
+            canvas.drawText("${(part * 100).toInt()}%", at, s * 0.845f, paint.lettering(s * 0.08f, colour, align = Paint.Align.CENTER))
+            canvas.drawText(name, at, s * 0.925f, paint.lettering(s * 0.064f, p.faint, align = Paint.Align.CENTER))
         }
         contentDescription = rings.joinToString { "${it.first} ${(it.second * 100).toInt()}%" }
     }

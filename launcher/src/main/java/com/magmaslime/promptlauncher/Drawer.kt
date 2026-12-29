@@ -11,9 +11,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
-import android.text.TextUtils
 import android.text.TextWatcher
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -173,8 +171,6 @@ class Drawer(context: Context, list: List<App>, height: Int, private val host: H
         fun copy(text: String)
     }
 
-    private val unit = resources.displayMetrics.density
-    private fun dp(v: Int) = (v * unit).toInt()
     var apps: List<App> = emptyList()
         private set
     var high = 0
@@ -369,18 +365,11 @@ class Drawer(context: Context, list: List<App>, height: Int, private val host: H
         addView(row)
     }
 
-    private fun words(s: String, sp: Float, colour: Int, face: Typeface = Face.regular) = TextView(context).apply {
-        text = s
-        textSize = sp
-        typeface = face
-        setTextColor(colour)
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-    }
+    private fun words(s: String, size: Float, colour: Int, face: Typeface = Face.regular) = context.words(s, size, colour, face).oneLine()
 
     private fun chip(name: String, action: () -> Unit) = words(name, 14f, Color.WHITE, Face.medium).apply {
         setPadding(dp(14), dp(7), dp(14), dp(7))
-        background = GradientDrawable().apply { setColor(0x24FFFFFF); cornerRadius = 17 * unit }
+        background = rounded(0x24FFFFFF, 17 * unit)
         layoutParams = LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginEnd = dp(8) }
         setOnClickListener { action() }
     }
@@ -389,7 +378,7 @@ class Drawer(context: Context, list: List<App>, height: Int, private val host: H
         hint = "Search apps, people, settings"
         typeface = Face.regular
         setTextColor(Color.WHITE)
-        setHintTextColor(0x99FFFFFF.toInt())
+        setHintTextColor(Dark.FAINT)
         background = context.frosted(25 * unit, smoky = false).apply { colors = intArrayOf(0x33FFFFFF, 0x24FFFFFF) }
         setPadding(dp(16), 0, dp(18), 0)
         gravity = Gravity.CENTER_VERTICAL
@@ -540,7 +529,7 @@ class Drawer(context: Context, list: List<App>, height: Int, private val host: H
         hints.removeAllViews()
         val list = if (roomy) host.wanted(Leaves.COLUMNS) else emptyList()
         if (list.isEmpty()) return
-        hints.addView(words("Suggestions", 13f, 0x99FFFFFF.toInt()), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.setMargins(dp(20), dp(8), 0, dp(6)) })
+        hints.addView(words("Suggestions", 13f, Dark.FAINT), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.setMargins(dp(20), dp(8), 0, dp(6)) })
         hints.addView(line(list) { null }, LayoutParams(MATCH_PARENT, dp(94)).also { it.setMargins(dp(8), 0, dp(8), 0) })
         sight(hints, true)
     }
@@ -572,26 +561,26 @@ class Drawer(context: Context, list: List<App>, height: Int, private val host: H
         found.removeAllViews()
         if (hits.isNotEmpty()) found.addView(LinearLayout(context).apply {
             orientation = VERTICAL
-            background = GradientDrawable().apply { setColor(0x1FFFFFFF); cornerRadius = 22 * unit }
+            background = rounded(Dark.PANEL, 22 * unit)
             clipToOutline = true
             hits.take(6).reversed().forEachIndexed { i, h ->
-                if (i > 0) addView(View(context).apply { setBackgroundColor(0x1AFFFFFF) }, LayoutParams(MATCH_PARENT, 1).also { it.marginStart = dp(62) })
+                if (i > 0) addView(View(context).apply { setBackgroundColor(Dark.LINE) }, LayoutParams(MATCH_PARENT, 1).also { it.marginStart = dp(62) })
                 addView(row(h))
             }
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(8), dp(8), dp(8), dp(10)) })
         if (answer != null) found.addView(LinearLayout(context).apply {
             orientation = VERTICAL
             contentDescription = "Answer"
-            background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = 22 * unit }
+            background = rounded(0x33FFFFFF, 22 * unit)
             setPadding(dp(18), dp(12), dp(18), dp(12))
-            addView(words(answer.note + "  ·  tap to copy", 13f, 0x99FFFFFF.toInt()))
+            addView(words(answer.note + "  ·  tap to copy", 13f, Dark.FAINT))
             addView(words(answer.text, 28f, Color.WHITE, Face.bold))
             setOnClickListener { host.copy(answer.text) }
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.setMargins(dp(8), 0, dp(8), dp(10)) })
-        if (list.isEmpty() && answer == null && hits.isEmpty()) found.addView(words("Nothing here for “$q”. Look elsewhere:", 14f, 0x99FFFFFF.toInt()), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.setMargins(dp(12), 0, 0, dp(10)) })
+        if (list.isEmpty() && answer == null && hits.isEmpty()) found.addView(words("Nothing here for “$q”. Look elsewhere:", 14f, Dark.FAINT), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.setMargins(dp(12), 0, 0, dp(10)) })
         // The row with the best match is the lower one.
         list.chunked(Leaves.COLUMNS).reversed().forEach { some ->
-            found.addView(line(some) { if (answer == null && it === list[0]) GradientDrawable().apply { setColor(0x2EFFFFFF); cornerRadius = 20 * unit } else null }, LayoutParams(MATCH_PARENT, dp(94)))
+            found.addView(line(some) { if (answer == null && it === list[0]) rounded(0x2EFFFFFF, 20 * unit) else null }, LayoutParams(MATCH_PARENT, dp(94)))
         }
         results.post { results.scrollTo(0, found.height) }
     }
@@ -601,20 +590,18 @@ class Drawer(context: Context, list: List<App>, height: Int, private val host: H
         contentDescription = h.title
         setPadding(dp(12), dp(8), dp(6), dp(8))
         minimumHeight = dp(56)
-        val ripple = TypedValue()
-        context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
-        setBackgroundResource(ripple.resourceId)
+        ripple()
         addView(ImageView(context).apply {
             if (h.icon is Bitmap) setImageBitmap(h.icon) else {
                 setImageResource(h.icon as Int)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = GradientDrawable().apply { setColor(0x2EFFFFFF); cornerRadius = 11 * unit }
+                background = rounded(0x2EFFFFFF, 11 * unit)
             }
         }, LayoutParams(dp(38), dp(38)).also { it.marginEnd = dp(12) })
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             addView(words(h.title, 16f, Color.WHITE))
-            if (h.note.isNotEmpty()) addView(words(h.note, 12.5f, 0x99FFFFFF.toInt()))
+            if (h.note.isNotEmpty()) addView(words(h.note, 12.5f, Dark.FAINT))
         }, LayoutParams(0, WRAP_CONTENT, 1f))
         h.side?.let { (icon, go) ->
             addView(ImageView(context).apply {

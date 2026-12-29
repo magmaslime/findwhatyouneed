@@ -11,7 +11,6 @@ import kotlin.math.abs
 @SuppressLint("ViewConstructor")
 class Dots(context: Context, private val count: Int, colour: Int) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colour }
-    private val unit = resources.displayMetrics.density
 
     var at = 0f
         set(v) {

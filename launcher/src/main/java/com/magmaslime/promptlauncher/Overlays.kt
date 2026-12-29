@@ -7,8 +7,6 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
-import android.text.TextUtils
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -22,7 +20,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
-import android.widget.TextView
 import kotlin.math.abs
 
 /** Something in front of the home screen that closes when tapped outside. [onMove] hears how far open it is, 0 to 1. */
@@ -34,8 +31,6 @@ abstract class Overlay(context: Context, damping: Float, private val onMove: (Fl
     init {
         setOnClickListener { dismiss() }
     }
-
-    protected fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     protected abstract fun place(at: Float)
 
@@ -89,26 +84,18 @@ class PopMenu(
             held.y = anchor.top
         }
         card.orientation = LinearLayout.VERTICAL
-        card.background = GradientDrawable().apply { setColor(0xF02C2C2E.toInt()); cornerRadius = dp(22).toFloat() }
+        card.background = rounded(0xF02C2C2E.toInt(), 22 * unit)
         card.clipToOutline = true
         card.elevation = dp(12).toFloat()
         card.isClickable = true
         choices.forEachIndexed { i, c ->
-            if (i > 0) card.addView(View(context).apply { setBackgroundColor(0x1FFFFFFF) }, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)))
-            val colour = if (c.danger) 0xFFFF453A.toInt() else Color.WHITE
+            if (i > 0) card.addView(View(context).apply { setBackgroundColor(Dark.LINE) }, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)))
+            val colour = if (c.danger) Dark.RED else Color.WHITE
             card.addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(18), 0, dp(16), 0)
-                val ripple = TypedValue()
-                context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
-                setBackgroundResource(ripple.resourceId)
-                addView(TextView(context).apply {
-                    text = c.text
-                    textSize = 16f
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setTextColor(colour)
-                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                ripple()
+                addView(context.words(c.text, 16f, colour).oneLine(), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                 addView(ImageView(context).apply { setImageResource(c.icon); setColorFilter(colour) }, LinearLayout.LayoutParams(dp(20), dp(20)))
                 contentDescription = c.text
                 setOnClickListener { dismiss(); c.action() }
@@ -145,7 +132,7 @@ class Sheet(context: Context, title: String, bottom: Int, content: View, done: (
     private val panel = LinearLayout(context)
     private val body: ViewGroup
     private val tall = resources.displayMetrics.heightPixels * 0.8f
-    val heading = TextView(context)
+    val heading = context.words(title, 20f, face = Face.medium)
 
     init {
         setBackgroundColor(0x59000000)
@@ -157,22 +144,12 @@ class Sheet(context: Context, title: String, bottom: Int, content: View, done: (
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
         panel.addView(View(context).apply {
-            background = GradientDrawable().apply { setColor(0x4DFFFFFF); cornerRadius = dp(3).toFloat() }
+            background = rounded(0x4DFFFFFF, 3 * unit)
         }, LinearLayout.LayoutParams(dp(38), dp(5)).also { it.gravity = Gravity.CENTER_HORIZONTAL; it.topMargin = dp(9) })
         val head = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(heading.apply {
-            text = title
-            textSize = 20f
-            typeface = Face.medium
-            setTextColor(Color.WHITE)
-            setPadding(dp(22), dp(14), dp(22), dp(12))
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        if (done != null) head.addView(TextView(context).apply {
-            text = "Done"
+        head.addView(heading.apply { setPadding(dp(22), dp(14), dp(22), dp(12)) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (done != null) head.addView(context.words("Done", 17f, Dark.BLUE, Face.medium).apply {
             contentDescription = "Save"
-            textSize = 17f
-            typeface = heading.typeface
-            setTextColor(0xFF0A84FF.toInt())
             setPadding(dp(22), dp(14), dp(22), dp(12))
             setOnClickListener { dismiss(); done() }
         })

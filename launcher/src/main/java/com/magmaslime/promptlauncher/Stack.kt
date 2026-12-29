@@ -14,7 +14,6 @@ import kotlin.math.abs
 /** Several widgets in one place; swipe up or down to change. */
 @SuppressLint("ViewConstructor")
 class StackView(context: Context, private val cards: List<View>, start: Int, private val ink: Int, private val onChange: (Int) -> Unit) : FrameLayout(context) {
-    private val unit = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var downY = 0f
@@ -64,9 +63,9 @@ class StackView(context: Context, private val cards: List<View>, start: Int, pri
         if (dots <= 0f) return
         val gap = 10 * unit
         val top = height / 2f - gap * (cards.size - 1) / 2
+        paint.color = ink
         for (i in cards.indices) {
             val near = (1 - abs(i - at.value)).coerceIn(0f, 1f)
-            paint.color = ink
             paint.alpha = ((80 + 175 * near) * dots).toInt()
             canvas.drawCircle(width - 4 * unit, top + i * gap, 2.6f * unit, paint)
         }

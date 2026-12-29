@@ -12,7 +12,6 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.view.Gravity
@@ -24,7 +23,6 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
 import kotlin.math.abs
 
 /** Finds what a picture is of, so that a wallpaper can be placed around the things on the home screen. */
@@ -57,11 +55,19 @@ object Fit {
         return Found(color, Rect(full(x.first(), w, b.width), full(y.first(), h, b.height), full(x.last() + 1, w, b.width), full(y.last() + 1, h, b.height)))
     }
 
-    fun load(c: Context, uri: Uri): Bitmap? = try {
+    /** Reads a picture that someone picked. [part] says from its size how many times smaller it may come out. */
+    fun load(c: Context, uri: Uri, part: (Int, Int) -> Int = { w, h -> maxOf(w, h) / 3000 }): Bitmap? = try {
         if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver, uri)) { d, info, _ ->
-            d.setTargetSampleSize(maxOf(1, maxOf(info.size.width, info.size.height) / 3000))
+            d.setTargetSampleSize(maxOf(1, part(info.size.width, info.size.height)))
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        } else c.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        } else {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            fun read() = c.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+            read()
+            o.inSampleSize = maxOf(1, part(o.outWidth, o.outHeight))
+            o.inJustDecodeBounds = false
+            read()
+        }
     } catch (_: Exception) {
         null
     }
@@ -152,27 +158,18 @@ class FitDialog(context: Context, picture: Bitmap, found: Fit.Found, gap: RectF,
     val view = FitView(context, picture, found, gap, front)
 
     init {
-        val unit = context.resources.displayMetrics.density
-        fun dp(v: Int) = (v * unit).toInt()
-        fun button(words: String, back: Int, ink: Int, action: () -> Unit) = TextView(context).apply {
-            text = words
-            textSize = 16f
-            typeface = Face.medium
+        fun button(name: String, back: Int, ink: Int, action: () -> Unit) = context.words(name, 16f, ink, Face.medium).apply {
             gravity = Gravity.CENTER
-            setTextColor(ink)
             setPadding(dp(22), 0, dp(22), 0)
-            background = GradientDrawable().apply { setColor(back); cornerRadius = 24 * unit }
+            background = rounded(back, 24 * unit)
             setOnClickListener { action() }
         }
         val bar = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(16))
-            background = GradientDrawable().apply { setColor(0xF21C1C1E.toInt()); cornerRadius = 28 * unit }
-            addView(TextView(context).apply {
-                text = "Drag to move, pinch to resize"
-                textSize = 14f
+            background = rounded(0xF21C1C1E.toInt(), 28 * unit)
+            addView(context.words("Drag to move, pinch to resize", 14f, 0xFFAEAEB2.toInt()).apply {
                 gravity = Gravity.CENTER
-                setTextColor(0xFFAEAEB2.toInt())
                 setPadding(0, 0, 0, dp(12))
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(LinearLayout(context).apply {

@@ -13,9 +13,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.BatteryManager
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -48,8 +46,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         fun player(pkg: String)
     }
 
-    private val density = context.resources.displayMetrics.density
-    private fun dp(v: Int) = (v * density).toInt()
+    private fun dp(v: Int) = context.dp(v)
 
     private val font: Typeface = when (theme.font) {
         "light" -> Face.light
@@ -72,19 +69,20 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "folder" -> folder(item)
             "suggestions" -> suggestions(item)
             "hero" -> Hero(context, Color.parseColor(item.color ?: theme.text)).apply {
-                clock.tap { v -> CLOCKS.firstNotNullOfOrNull { apps[it] }?.let { actions.open(it, v) } }
+                clock.tap { openClock(it) }
                 weather.tap { actions.weather() }
             }
             "music" -> MusicCard(context, editing) { actions.player(it) }
             "weather" -> WeatherTile(context).let { sized(it, "Weather", item).tap { actions.weather() } }
-            "rings" -> tile(RingsTile(context), "Battery", item, emptyList())
+            "rings" -> tile(RingsTile(context), "Battery", item)
             "stack" -> StackView(
                 context, item.cards.map { build(Item(it, 0, 0, item.w, item.h)).apply { setPadding(0, 0, 0, 0) } }, (stacks["${item.cards}"] ?: 0).coerceIn(item.cards.indices), Color.parseColor(theme.text),
             ) { stacks["${item.cards}"] = it }
             "brief" -> sized(BriefCard(context), "Brief", item).tap { actions.touched(item) }
-            "screentime" -> tile(ScreenTimeTile(context, actions.usage, { apps[it]?.label }) { id -> apps[id]?.let { apps.icon(it, theme.iconShape) } }, "Screen time", item, emptyList()).tap { actions.touched(item) }
-            "breathe" -> tile(BreatheTile(context), "Breathe", item, emptyList())
-            "countdown" -> tile(CountdownTile(context, item.text, item.format), "Countdown", item, emptyList()).tap { actions.touched(item) }
+            "screentime" -> ScreenTimeTile(context, actions.usage, { apps[it]?.label }) { id -> apps[id]?.let { apps.icon(it, theme.iconShape) } }
+                .let { tile(it, "Screen time", item) }.tap { actions.touched(item) }
+            "breathe" -> tile(BreatheTile(context), "Breathe", item)
+            "countdown" -> tile(CountdownTile(context, item.text, item.format), "Countdown", item).tap { actions.touched(item) }
             "photo" -> PhotoTile(context, item.text).let { sized(it, "Photo", item) }.tap { actions.touched(item) }
             "controls" -> ControlsBar(context) { actions.control(it) }
             "widget" -> actions.widget(item.widget ?: 0)
@@ -92,7 +90,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "list" -> list(item)
             "clock" -> clock(item, "h:mm", "HH:mm", 96)
             "calendar" -> sized(CalendarTile(context, Color.parseColor(theme.accent)), "Calendar", item).tap { actions.touched(Item("calendar", 0, 0, 1, 1)) }
-            "analog" -> tile(ClockTile(context), "Clock", item, CLOCKS)
+            "analog" -> tile(ClockTile(context), "Clock", item).tap { openClock(it) }
             "date" -> clock(item, "EEEE d MMMM", "EEEE d MMMM", 28)
             "battery" -> Battery(context).also { style(it, item, 40) }
             "text" -> label(item, item.text.orEmpty(), 40)
@@ -108,15 +106,16 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             clipToPadding = false
             // Pills paint their own background.
             if (item.type !in PILLS) item.bg?.let { colour ->
-                content.background = GradientDrawable().apply {
-                    setColor(Color.parseColor(colour))
-                    cornerRadius = dp(item.radius).toFloat()
-                }
+                content.background = rounded(Color.parseColor(colour), item.radius * context.unit)
                 content.clipToOutline = true
             }
             addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             tag = content.tag ?: content
         }
+    }
+
+    private fun openClock(from: View) {
+        CLOCKS.firstNotNullOfOrNull { apps[it] }?.let { actions.open(it, from) }
     }
 
     private fun <T : View> T.tap(action: (View) -> Unit): T = apply {
@@ -153,7 +152,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     /** Light text gets a soft shadow so it stays readable on a busy wallpaper. */
     private fun shadow(v: TextView, item: Item?) {
         val light = Color.luminance(Color.parseColor(item?.color ?: theme.text)) > 0.5f
-        if (light && item?.bg == null) v.setShadowLayer(4 * density, 0f, density, 0x80000000.toInt())
+        if (light && item?.bg == null) v.setShadowLayer(4 * context.unit, 0f, context.unit, 0x80000000.toInt())
     }
 
     private fun label(item: Item, words: String, largest: Int) = TextView(context).apply {
@@ -168,24 +167,13 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             gravity = gravity(item)
             setPadding(dp(18), 0, dp(18), 0)
             contentDescription = words
-            background = GradientDrawable().apply {
-                setColor(item.bg?.let { Color.parseColor(it) } ?: 0x33FFFFFF)
-                setStroke(maxOf(1, dp(1) / 2), 0x26FFFFFF)
-                cornerRadius = dp(if (item.radius == 16) 26 else item.radius).toFloat()
-            }
+            background = rounded(item.bg?.let { Color.parseColor(it) } ?: 0x33FFFFFF, (if (item.radius == 16) 26 else item.radius) * unit)
+                .apply { setStroke(maxOf(1, dp(1) / 2), 0x26FFFFFF) }
             addView(ImageView(context).apply {
                 setImageResource(symbol)
                 setColorFilter(tint ?: colour)
             }, LinearLayout.LayoutParams(dp(20), dp(20)).also { it.marginEnd = dp(10) })
-            addView(TextView(context).apply {
-                text = words
-                typeface = font
-                setTextColor(colour)
-                alpha = 0.92f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, (item.size ?: 16).toFloat())
-            })
+            addView(context.words(words, (item.size ?: 16).toFloat(), colour, font).oneLine().apply { alpha = 0.92f })
             tap { action() }
         }
         return object : FrameLayout(context) {
@@ -211,15 +199,12 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         colorFilter = filter
     }
 
-    private fun name(words: String, item: Item?, sp: Int) = TextView(context).apply {
-        text = words
-        typeface = font
-        setTextColor(Color.parseColor(item?.color ?: theme.text))
-        shadow(this, item)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, (item?.size ?: sp).toFloat())
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-    }
+    private fun name(words: String, item: Item?, size: Int) =
+        context.words(words, (item?.size ?: size).toFloat(), Color.parseColor(item?.color ?: theme.text), font).oneLine().also { shadow(it, item) }
+
+    /** Room for the name below an icon or a tile. */
+    private val reserve = if (theme.labels) dp(22) else 0
+    private fun below(gap: Boolean = true) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { if (gap) it.topMargin = dp(4) }
 
     /** Icon above name. Also used by the dock, folders and the drawer. */
     fun appView(app: App, item: Item?, labels: Boolean = theme.labels, own: ImageView? = null, action: ((View) -> Unit)? = null): View {
@@ -242,7 +227,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             }
             if (show != "icon") addView(
                 name(words, item, if (show == "text") 16 else 11).also { it.gravity = if (show == "text") gravity(item!!) else Gravity.CENTER },
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { if (show == "both") it.topMargin = dp(4) },
+                below(gap = show == "both"),
             )
             tap { action?.invoke(it) ?: actions.open(app, tag as? View ?: it) }
         }
@@ -294,24 +279,21 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         }
     }.apply { clipChildren = false; addView(image, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER_HORIZONTAL)) }
 
-    /** A widget-like square with its name below. Tapping opens the first of [opens] that is installed. */
-    private fun tile(view: View, words: String, item: Item, opens: List<String>) = LinearLayout(context).apply {
+    /** A square with its name below, no larger than [cap]. */
+    private fun tile(view: View, words: String, item: Item, cap: Int = Int.MAX_VALUE) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         contentDescription = words
         tag = view
-        clipChildren = false // the shadow reaches outside
-        addView(capped(view, Int.MAX_VALUE, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        if (theme.labels) addView(
-            name(words, item, 11).also { it.gravity = Gravity.CENTER },
-            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) },
-        )
-        opens.firstNotNullOfOrNull { apps[it] }?.let { app -> tap { actions.open(app, view) } }
+        clipChildren = false // shadows and badges reach outside
+        clipToPadding = false
+        addView(capped(view, cap, reserve), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        if (theme.labels) addView(name(words, item, 11).also { it.gravity = Gravity.CENTER }, below())
     }
 
     /** A card of any size, keeping the proportions of square tiles put side by side so that edges line up. */
     private fun sized(view: View, words: String, item: Item): View {
-        if (item.w == item.h && item.w <= 2) return tile(view, words, item, emptyList())
+        if (item.w == item.h && item.w <= 2) return tile(view, words, item)
         val box = object : FrameLayout(context) {
             override fun onMeasure(w: Int, h: Int) {
                 val gutter = 2 * dp(GAP)
@@ -346,15 +328,14 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         }
     }
 
+    private fun small(app: App) = icon(app).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) }
+
     private fun cluster(rest: List<App>) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(6), dp(6), dp(6), dp(6))
         repeat(2) { r ->
             addView(LinearLayout(context).apply {
-                repeat(2) { c ->
-                    val v = rest.getOrNull(r * 2 + c)?.let { icon(it).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) } } ?: View(context)
-                    addView(v, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-                }
+                repeat(2) { c -> addView(rest.getOrNull(r * 2 + c)?.let { small(it) } ?: View(context), LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)) }
             }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
     }
@@ -362,53 +343,42 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
     private fun folder(item: Item): View {
         val big = item.w >= 2 && item.h >= 2
         val inside = item.apps.mapNotNull { apps[it] }
-        return LinearLayout(context).apply {
+        val across = if (big || inside.size > 4) 3 else 2
+        val grid = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            contentDescription = item.text ?: "Folder"
-            val grid = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                background = context.frosted(dp(16).toFloat())
-                setPadding(dp(7), dp(7), dp(7), dp(7))
-                val across = if (big || inside.size > 4) 3 else 2
-                if (big) (background as GradientDrawable).cornerRadius = context.corner(Float.MAX_VALUE)
-                repeat(across) { row ->
-                    addView(LinearLayout(context).apply {
-                        repeat(across) { col ->
-                            val at = row * across + col
-                            val a = inside.getOrNull(at)
-                            val cell = when {
-                                a == null -> View(context)
-                                // The last place shows the rest, and opens the whole folder.
-                                big && at == 8 && inside.size > 9 -> cluster(inside.drop(8))
-                                big -> FrameLayout(context).apply {
-                                    setPadding(dp(5), dp(5), dp(5), dp(5))
-                                    clipToPadding = false
-                                    val i = icon(a)
-                                    Badges.attach(i, listOf(a.component.packageName))
-                                    contentDescription = a.label
-                                    addView(i, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                                    tap { actions.open(a, i) }
-                                }
-                                else -> icon(a).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) }
-                            }
-                            addView(cell, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            background = context.frosted(if (big) context.corner(Float.MAX_VALUE) else 16 * unit)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            repeat(across) { row ->
+                addView(LinearLayout(context).apply {
+                    repeat(across) { col ->
+                        val at = row * across + col
+                        val app = inside.getOrNull(at)
+                        val cell = when {
+                            app == null -> View(context)
+                            // The last place shows the rest, and opens the whole folder.
+                            big && at == 8 && inside.size > 9 -> cluster(inside.drop(8))
+                            big -> loose(app)
+                            else -> small(app)
                         }
-                    }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-                }
+                        addView(cell, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                    }
+                }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
-            val side = if (big) Int.MAX_VALUE else dp((58 * theme.iconSize).toInt()) * minOf(item.w, item.h)
-            addView(capped(grid, side, if (theme.labels) dp(22) else 0), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            if (theme.labels) addView(
-                name(item.text ?: "Folder", item, 11).also { it.gravity = Gravity.CENTER },
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) },
-            )
-            clipChildren = false
-            clipToPadding = false
-            if (!big) Badges.attach(grid, inside.map { it.component.packageName }.distinct())
-            tag = grid
-            tap { actions.openFolder(item, grid) }
         }
+        if (!big) Badges.attach(grid, inside.map { it.component.packageName }.distinct())
+        val side = if (big) Int.MAX_VALUE else dp((58 * theme.iconSize).toInt()) * minOf(item.w, item.h)
+        return tile(grid, item.text ?: "Folder", item, side).tap { actions.openFolder(item, grid) }
+    }
+
+    /** An app in a big folder, which opens without opening the folder. */
+    private fun loose(app: App) = FrameLayout(context).apply {
+        setPadding(dp(5), dp(5), dp(5), dp(5))
+        clipToPadding = false
+        contentDescription = app.label
+        val picture = icon(app)
+        Badges.attach(picture, listOf(app.component.packageName))
+        addView(picture, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        tap { actions.open(app, picture) }
     }
 
     @SuppressLint("ViewConstructor")

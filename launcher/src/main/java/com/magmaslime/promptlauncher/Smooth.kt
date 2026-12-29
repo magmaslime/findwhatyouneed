@@ -2,13 +2,8 @@ package com.magmaslime.promptlauncher
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,7 +15,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.Window
 import android.widget.LinearLayout
-import android.widget.TextView
 import kotlin.math.roundToInt
 
 /** What frame times say about how smooth things look. */
@@ -54,8 +48,6 @@ object Smooth {
 @SuppressLint("ViewConstructor", "SetTextI18n")
 class Meter(private val activity: Activity, private val position: () -> Float, private val again: () -> Unit, onClose: () -> Unit) :
     LinearLayout(activity), Choreographer.FrameCallback, Window.OnFrameMetricsAvailableListener {
-    private val unit = resources.displayMetrics.density
-    private fun dp(v: Int) = (v * unit).toInt()
     private val gaps = ArrayDeque<Long>()
     private var drawn = 0
     private var late = 0
@@ -68,11 +60,10 @@ class Meter(private val activity: Activity, private val position: () -> Float, p
     var report: Smooth.Report? = null
         private set
 
-    private fun words(sp: Float, colour: Int, face: Typeface = Face.medium) = TextView(context).apply { textSize = sp; setTextColor(colour); typeface = face }
-    private val rate = words(30f, Color.WHITE, Face.bold)
-    private val facts = words(13f, 0xFFAEAEB2.toInt())
-    private val verdict = words(16f, Color.WHITE)
-    private val advice = words(13f, 0xFFAEAEB2.toInt(), Face.regular)
+    private val rate = context.words("", 30f, face = Face.bold)
+    private val facts = context.words("", 13f, 0xFFAEAEB2.toInt(), Face.medium)
+    private val verdict = context.words("", 16f, face = Face.medium)
+    private val advice = context.words("", 13f, 0xFFAEAEB2.toInt())
     private val graph = object : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: Canvas) {
@@ -80,7 +71,7 @@ class Meter(private val activity: Activity, private val position: () -> Float, p
             val step = width / BARS.toFloat()
             gaps.takeLast(BARS).forEachIndexed { i, g ->
                 val turns = g / one
-                paint.color = (if (turns < 1.5f) 0xFF30D158 else if (turns < 2.5f) 0xFFFF9F0A else 0xFFFF453A).toInt()
+                paint.color = if (turns < 1.5f) 0xFF30D158.toInt() else if (turns < 2.5f) 0xFFFF9F0A.toInt() else Dark.RED
                 val h = height * (turns / 4).coerceIn(0.08f, 1f)
                 canvas.drawRoundRect(i * step, height - h, i * step + step * 0.7f, height.toFloat(), step, step, paint)
             }
@@ -92,11 +83,10 @@ class Meter(private val activity: Activity, private val position: () -> Float, p
         contentDescription = "Smoothness check"
         isClickable = true
         setPadding(dp(18), dp(14), dp(18), dp(14))
-        background = GradientDrawable().apply { setColor(0xFF1C1C1E.toInt()); cornerRadius = 28 * unit; setStroke(maxOf(1, dp(1) / 2), 0x33FFFFFF) }
-        fun button(name: String, action: () -> Unit) = words(14f, Color.WHITE).apply {
-            text = name
+        background = rounded(0xFF1C1C1E.toInt(), 28 * unit).apply { setStroke(maxOf(1, dp(1) / 2), 0x33FFFFFF) }
+        fun button(name: String, action: () -> Unit) = context.words(name, 14f, face = Face.medium).apply {
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply { setColor(0x26FFFFFF); cornerRadius = 18 * unit }
+            background = rounded(0x26FFFFFF, 18 * unit)
             setOnClickListener { action() }
         }
         addView(LinearLayout(context).apply {
@@ -150,7 +140,7 @@ class Meter(private val activity: Activity, private val position: () -> Float, p
     private fun copy() {
         val r = report ?: return
         val words = "Prompt Launcher smoothness: ${r.verdict}. ${r.fps} fps on a ${r.hz} Hz screen (can do ${r.best}), ${r.dropped}% dropped, ${r.late}% late, worst ${r.worst} ms. ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}."
-        activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Smoothness", words))
+        activity.toClipboard("Smoothness", words)
         advice.text = "Copied."
     }
 

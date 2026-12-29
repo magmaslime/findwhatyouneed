@@ -17,10 +17,8 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
-import java.util.Collections
 import java.util.Locale
 import java.util.TimeZone
-import java.util.WeakHashMap
 import kotlin.concurrent.thread
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -200,7 +198,7 @@ object Weather {
     var places = "https://geocoding-api.open-meteo.com"
     var forecast = "https://api.open-meteo.com"
 
-    private val views: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+    private val views = Watchers()
     private val main = Handler(Looper.getMainLooper())
     private var saved: String? = null
     private var report: Report? = null
@@ -219,7 +217,7 @@ object Weather {
     /** Hears of every change, for as long as the forecast is open. */
     var onChange: (() -> Unit)? = null
 
-    fun attach(v: View) { views += v }
+    fun attach(v: View) = views.add(v)
 
     private fun prefs(c: Context): SharedPreferences = c.getSharedPreferences("launcher", Context.MODE_PRIVATE)
 
@@ -429,7 +427,7 @@ object Weather {
     fun read(s: String): Report? = try { Report(JSONObject(s)) } catch (_: Exception) { null }
 
     private fun changed() {
-        views.forEach { it.invalidate() }
+        views.redraw()
         onChange?.invoke()
     }
 

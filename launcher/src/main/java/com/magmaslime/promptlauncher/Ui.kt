@@ -1,0 +1,125 @@
+package com.magmaslime.promptlauncher
+
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.provider.Settings
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.View
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import java.util.Collections
+import java.util.WeakHashMap
+
+// What every screen of the launcher is put together from.
+
+/** Pixels in one dp. */
+val Context.unit get() = resources.displayMetrics.density
+val View.unit get() = resources.displayMetrics.density
+fun Context.dp(v: Int) = (v * unit).toInt()
+fun View.dp(v: Int) = (v * unit).toInt()
+
+/** Colours on the sheets, the menus and the drawer, which are dark whatever the phone's own look is. */
+object Dark {
+    /** Words of second rank. */
+    const val FAINT = 0x99FFFFFF.toInt()
+
+    /** The boxes that rows stand in, and the lines between the rows. */
+    const val PANEL = 0x1FFFFFFF
+    const val LINE = 0x1AFFFFFF
+    const val BLUE = 0xFF0A84FF.toInt()
+    const val RED = 0xFFFF453A.toInt()
+}
+
+fun rounded(colour: Int, corner: Float) = GradientDrawable().apply { setColor(colour); cornerRadius = corner }
+
+fun Context.words(words: String, size: Float, colour: Int = Color.WHITE, face: Typeface = Face.regular) = TextView(this).apply {
+    text = words
+    textSize = size
+    typeface = face
+    setTextColor(colour)
+}
+
+fun TextView.oneLine() = apply {
+    maxLines = 1
+    ellipsize = TextUtils.TruncateAt.END
+}
+
+/** The small grey words above a box of rows. */
+fun Context.heading(title: String) = words(title, 13f, Dark.FAINT).apply { setPadding(dp(16), dp(14), dp(16), dp(7)) }
+
+/** Answers a touch the way rows in the phone's own settings do. */
+fun View.ripple() {
+    val found = TypedValue()
+    context.theme.resolveAttribute(android.R.attr.selectableItemBackground, found, true)
+    setBackgroundResource(found.resourceId)
+}
+
+/** Where a view is on the screen, and how large it looks there. */
+fun View.inWindow(): RectF {
+    val p = IntArray(2)
+    getLocationInWindow(p)
+    return RectF(p[0].toFloat(), p[1].toFloat(), p[0] + width * scaleX, p[1] + height * scaleY)
+}
+
+/** Views that draw something which can change at any time. They don't have to say when they go. */
+class Watchers {
+    private val views: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+
+    fun add(v: View) { views += v }
+    fun redraw() = views.forEach { it.invalidate() }
+}
+
+// ---- lettering on a canvas
+
+/** Everything that drawing words needs, set in one go. */
+fun Paint.lettering(size: Float, colour: Int, face: Typeface = Face.medium, align: Paint.Align = Paint.Align.LEFT) = apply {
+    textSize = size
+    color = colour
+    typeface = face
+    textAlign = align
+}
+
+/** As much of [words] as there is [room] for. */
+fun Paint.short(words: String, room: Float) =
+    if (measureText(words) <= room) words else words.take(breakText(words, true, (room - measureText("…")).coerceAtLeast(0f), null)).trimEnd() + "…"
+
+/** Draws [words] left aligned, shortened to [room]. */
+fun Canvas.fit(words: String, x: Float, y: Float, room: Float, paint: Paint) = drawText(paint.short(words, room), x, y, paint)
+
+// ---- the phone
+
+fun Context.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+/** Goes to a screen outside the launcher. False if this phone has none for it. */
+fun Context.startSafely(i: Intent) = try {
+    startActivity(i)
+    true
+} catch (_: Exception) {
+    false
+}
+
+fun Context.openAppInfo() = startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+
+fun Context.toClipboard(what: String, words: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(what, words))
+
+/** Asks for a few words. [then] hears them without the spaces around them. */
+fun Context.question(title: String, yes: String, note: String? = null, field: EditText.() -> Unit, then: (String) -> Unit) {
+    val box = EditText(this).apply { isSingleLine = true; field() }
+    AlertDialog.Builder(this).setTitle(title).setMessage(note)
+        .setView(FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(box) })
+        .setPositiveButton(yes) { _, _ -> then(box.text.toString().trim()) }
+        .setNegativeButton("Cancel", null).show()
+}

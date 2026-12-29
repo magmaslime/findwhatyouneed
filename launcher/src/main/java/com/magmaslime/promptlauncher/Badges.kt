@@ -14,8 +14,6 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.View
-import java.util.Collections
-import java.util.WeakHashMap
 
 /** Counts waiting notifications per app for the red badges. Only counts are kept, never what they say. */
 class Badges : NotificationListenerService() {
@@ -54,7 +52,7 @@ class Badges : NotificationListenerService() {
 
     companion object {
         private var counts: Map<String, Int> = emptyMap()
-        private val views: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+        private val views = Watchers()
         private val main = Handler(Looper.getMainLooper())
 
         /** Set by the home screen while it is in front. Coming back counts what was missed. */
@@ -69,7 +67,7 @@ class Badges : NotificationListenerService() {
             main.post {
                 if (new == counts) return@post
                 counts = new
-                views.forEach { it.invalidate() }
+                views.redraw()
             }
         }
 
@@ -78,8 +76,8 @@ class Badges : NotificationListenerService() {
 
         /** Draws a badge on [view]'s corner whenever one of [packages] has something waiting. */
         fun attach(view: View, packages: List<String>) {
-            views += view
-            view.foreground = Dot(view.resources.displayMetrics.density) { packages.sumOf { counts[it] ?: 0 } }
+            views.add(view)
+            view.foreground = Dot(view.unit) { packages.sumOf { counts[it] ?: 0 } }
         }
     }
 
