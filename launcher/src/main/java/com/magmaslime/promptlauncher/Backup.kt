@@ -59,7 +59,7 @@ object Backup {
 // ---- its place in the launcher
 
 fun HomeActivity.backUp() = request(
-    Request.BACKUP, "There's no app to save files with",
+    Request.BACKUP, "There’s no app to save files with",
     Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, "prompt-launcher-${LocalDate.now()}.json"),
 )
 
@@ -73,7 +73,7 @@ fun HomeActivity.writeBackup(uri: Uri) {
 }
 
 /** Some file apps don't know what kind of file a backup is, so all kinds are shown. */
-fun HomeActivity.pickBackup() = request(Request.RESTORE, "There's no app to open files with", Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+fun HomeActivity.pickBackup() = request(Request.RESTORE, "There’s no app to open files with", Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
 
 fun HomeActivity.readBackup(uri: Uri) = thread {
     val text = try {

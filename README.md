@@ -53,7 +53,7 @@ Claude can place apps, folders, suggestions, app lists, a clock, date, battery, 
 
 Each request sends Anthropic your words, the current layout, the names of your installed apps and which ones you open most from the launcher. The API key is stored encrypted on the phone.
 
-The layout format is described in `Prompt.kt`; `Layout.kt` checks every layout before it is used.
+The layout format is described in `Prompt.kt`; `LayoutReader.kt` checks every layout before it is used.
 
 ---
 

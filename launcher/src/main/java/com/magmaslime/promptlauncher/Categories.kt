@@ -7,14 +7,14 @@ object Categories {
     // Many apps don't say what they are, so words in their id or name help. The first match wins.
     private val WORDS = listOf(
         "Games" to "game|chess|clash|roblox|legends|supercell|techmino|hitblow|steam|riot|busflow|candy|solomatch",
-        "Money" to "bank|pay|wallet|revolut|sec\\.ispeed|otp|vandle|money|finance|tdb",
+        "Money" to "bank|pay|wallet|revolut|sec\\.ispeed|otp\\b|vandle|money|finance|tdb",
         "Social" to "instagram|facebook|messeng|whatsapp|line\\.android|discord|twitter|reddit|telegram|snapchat|linkedin|barcelona|trill|pinterest|tachyon|contacts|dialer|messaging|setlog",
         "Music & video" to "music|spotify|soundcloud|youtube|video(?!meet)|netflix|\\.fm |cinema|voicenote|pianomarvel|aedev\\.flow|karaoke|manekineko",
         "Photos" to "camera|photo(?!math)|gallery|picsart|sketchbook|galaxyraw|slidebox|lvoverseas|gopro|scanner",
         "Travel" to "maps|transit|jorudan|taxi|\\.ride|sride|ubbus|booking|agoda|trip|holafly|disney|translate|yomiwa|emongolia",
         "Health" to "health|fitness|strava|sleep",
         "Shopping" to "shop|amazon|\\.temu|einnovation|zzkko|taobao|mercari|vending|samsungapps|coke|jmty|gyomuca|raraapp|jihanpi|tsite|cpone|bushikaku",
-        "Work & study" to "office|docs|teams|zoom|calendar|notes|reminder|anki|calculat|photomath|zoom\\.|\\.gm |outlook|adobe|jobsearch|recruit|taimee|sharefull|gakusei|print|mfc|mcopy|chromeremote|substack|medium|claude|anthropic|bard|openai|news|nhk|nerv",
+        "Work & study" to "office|docs|teams|zoom|calendar|notes|reminder|anki|duolingo|calculat|photomath|\\.gm |outlook|adobe|jobsearch|recruit|taimee|sharefull|gakusei|print|mfc|mcopy|chromeremote|substack|medium|claude|anthropic|bard|openai|news|nhk|nerv",
         "Tools" to "settings|files|fileexplorer|swiftkey|nfcreader|clock|launcher|browser|chrome|duckduckgo|samsung|google|authenticator|duo|revanced|android\\.|smartthings",
     ).map { (name, words) -> name to Regex(words) }
 

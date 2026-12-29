@@ -58,11 +58,25 @@ class LayoutTest {
         assertEquals(3, p.layout.pages[0].rows)
     }
 
+    @Test fun readingLeavesTheTextAlone() {
+        val json = layout("""{"type":"countdown","format":"soon","x":0,"y":0,"w":2,"h":2},{"type":"widget","widget":5,"x":2,"y":0,"w":2,"h":2},{"type":"widget","widget":5,"x":2,"y":2,"w":2,"h":2}""")
+        val before = json.toString()
+        val p = Layout.parse(json, known)
+        assertEquals(before, json.toString())
+        assertEquals(listOf(null, null), p.layout.pages[0].items.map { it.format })
+        assertEquals(2, p.problems.size) // no date, and the same widget twice
+    }
+
+    @Test fun sortsAppsByWhatTheyAreFor() {
+        for ((id, name, kind) in listOf(Triple("jp.co.recruit.hotpepper.gourmet", "ホットペッパー", "Work & study"), Triple("com.duolingo", "Duolingo", "Work & study"), Triple("com.duosecurity.duomobile", "Duo Mobile", "Tools"), Triple("org.freeotp", "FreeOTP", "Money")))
+            assertEquals(id, kind, Categories.of(id, name, -1))
+    }
+
     @Test fun findsLayoutInChatReply() {
         val reply = "Sure {here} you go:\n```json\n" + layout("""{"type":"text","text":"a } brace \" {","x":0,"y":0,"w":2,"h":1}""") + "\n```\nMoved it."
-        assertTrue(Layout.extractJson(reply)!!.has("pages"))
-        assertNull(Layout.extractJson("no layout {} here"))
-        assertNull(Layout.extractJson("{ never closed"))
+        assertTrue(LayoutReader.find(reply)!!.has("pages"))
+        assertNull(LayoutReader.find("no layout {} here"))
+        assertNull(LayoutReader.find("{ never closed"))
     }
 
     // ---- the API client against a local stand-in server
@@ -120,7 +134,7 @@ class LayoutTest {
     @Test fun givesUpWithARepairedLayout() = withServer(call("$good,$bad"), call("$good,$bad"), call("$good,$bad")) {
         val a = it.ask("hi", known)
         assertEquals(1, a.layout!!.pages[0].items.size)
-        assertTrue(a.message.contains("didn't fit"))
+        assertTrue(a.message.contains("didn’t fit"))
     }
 
     @Test fun plainAnswerChangesNothing() = withServer(

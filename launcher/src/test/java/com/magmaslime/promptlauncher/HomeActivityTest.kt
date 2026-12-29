@@ -1396,7 +1396,7 @@ class HomeActivityTest {
         // Held, a suggestion has its own menu; dragged, it joins the screen.
         val (x, y) = centre(row.shown[0].second.anchor)
         touch(x, y, hold = 700)
-        assertNotNull(described("Don't Suggest"))
+        assertNotNull(described("Don’t Suggest"))
         @Suppress("DEPRECATION") home.onBackPressed()
         settle()
         drag(x to y, cell(0, 4), hold = 700)

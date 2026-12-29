@@ -6,22 +6,26 @@ import kotlin.math.pow
 
 /** Sums typed into the search box. */
 object Calc {
+    private val ALLOWED = Regex("[0-9.+\\-*/^%()]+")
+    private val SUM = Regex("[0-9.)%][+\\-*/^%]")
+
     /** The answer, or null if [s] isn't a complete sum. */
     fun solve(s: String): String? {
         val t = s.replace('×', '*').replace('÷', '/').replace('−', '-').replace(",", "").replace(" ", "").removeSuffix("=")
-        if (t.length > 200 || !t.matches(Regex("[0-9.+\\-*/^%()]+")) || !t.contains(Regex("[0-9.)%][+\\-*/^%]"))) return null
+        if (t.length > 200 || !t.matches(ALLOWED) || !t.contains(SUM)) return null
         return try {
             val p = Parser(t)
             val v = p.sum()
-            if (p.i != t.length || v.isNaN() || v.isInfinite()) null
+            if (!p.done || v.isNaN() || v.isInfinite()) null
             else BigDecimal(v).round(MathContext(12)).stripTrailingZeros().toPlainString()
         } catch (_: RuntimeException) {
             null
         }
     }
 
-    private class Parser(val s: String) {
-        var i = 0
+    private class Parser(private val s: String) {
+        private var i = 0
+        val done get() = i == s.length
         private fun eat(c: Char) = (i < s.length && s[i] == c).also { if (it) i++ }
 
         fun sum(): Double {

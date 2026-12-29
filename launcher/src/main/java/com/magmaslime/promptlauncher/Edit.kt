@@ -16,7 +16,6 @@ operator fun Layout.get(at: Place.Cell): Item? = pages.getOrNull(at.page)?.items
 /** Every change made by hand. Each returns the new layout, or null if it can't be done. */
 object Edit {
     const val DOCK_SIZE = 5
-    const val PAGES = 8
 
     /** A layout with gaps, so indexes stay valid until the change is finished. */
     private class Draft(private val l: Layout) {
@@ -147,7 +146,7 @@ object Edit {
             val spot = l.pages[i].place(item) ?: continue
             return l.copy(pages = l.pages.mapIndexed { j, p -> if (j == i) p.copy(items = p.items + spot) else p })
         }
-        if (l.pages.size >= PAGES) return null
+        if (l.pages.size >= Layout.PAGES) return null
         val more = newPage(l)
         return more.copy(pages = more.pages.dropLast(1) + more.pages.last().let { it.copy(items = listOf(item.copy(x = 0, y = 0))) })
     }

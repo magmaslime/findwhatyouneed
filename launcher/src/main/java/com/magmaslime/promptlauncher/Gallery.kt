@@ -47,7 +47,7 @@ fun HomeActivity.gallery() {
         open("Apps", R.drawable.ic_apps) { chooseApps() },
         open("Widgets", R.drawable.ic_widgets) { chooseWidget() },
         open("Page", R.drawable.ic_plus) {
-            if (screen.pages.size >= Edit.PAGES) toast("That's the most pages there can be") else {
+            if (screen.pages.size >= Layout.PAGES) toast("That’s the most pages there can be") else {
                 apply(Edit.newPage(screen))
                 goTo(views.lastIndex)
             }
@@ -89,7 +89,7 @@ private fun HomeActivity.chooseApps() {
         // In the order they are used, so the best ones get the first gaps.
         val order = (ranked + apps.all.map { it.id }).distinct()
         val new = Edit.choose(screen, order.filter { it in list.ticked }, page)
-        if (new == null) toast("There isn't room for that many") else if (new != screen) apply(new)
+        if (new == null) toast("There isn’t room for that many") else if (new != screen) apply(new)
     }
 }
 

@@ -23,7 +23,6 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.time.temporal.WeekFields
-import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -129,13 +128,12 @@ object Agenda {
 
     /** Such as "10:00 – 11:30", "Tomorrow 9:00" or "Fri, all day". */
     fun time(c: Context, d: LocalDate, e: Event, now: LocalDateTime): String {
-        fun clock(t: LocalDateTime) = DateFormat.getTimeFormat(c).format(Date.from(t.atZone(ZoneId.systemDefault()).toInstant()))
         val name = day(d)
         return when {
             e.allDay -> if (name.isEmpty()) "All day" else "$name, all day"
-            name.isNotEmpty() -> "$name ${clock(e.start)}"
-            e.start <= now -> "Now, until ${clock(e.end)}"
-            else -> "${clock(e.start)} – ${clock(e.end)}"
+            name.isNotEmpty() -> "$name ${c.timeOfDay(e.start)}"
+            e.start <= now -> "Now, until ${c.timeOfDay(e.end)}"
+            else -> "${c.timeOfDay(e.start)} – ${c.timeOfDay(e.end)}"
         }
     }
 }

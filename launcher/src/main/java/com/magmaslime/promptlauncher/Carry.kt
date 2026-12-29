@@ -152,7 +152,7 @@ class Carry(private val home: HomeActivity) {
             if (to > home.views.lastIndex) {
                 val here = home.screen.pages[home.page].items
                 val alone = here.size == 1 && (h.from as? Place.Cell)?.page == home.page
-                if (here.isEmpty() || alone || home.screen.pages.size >= Edit.PAGES) return
+                if (here.isEmpty() || alone || home.screen.pages.size >= Layout.PAGES) return
                 home.addPage()
             }
             home.goTo(to)
@@ -202,7 +202,7 @@ class Carry(private val home: HomeActivity) {
             null -> null
         }
         if (new == null) {
-            if (t is Target.Dock && h.from !is Place.Dock) home.toast(if (app in screen.dock) "It's already in the dock" else "The dock is full")
+            if (t is Target.Dock && h.from !is Place.Dock) home.toast(if (app in screen.dock) "It’s already in the dock" else "The dock is full")
             return flyBack(h, g)
         }
         home.root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)

@@ -4,12 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.text.format.DateFormat
 import android.view.View
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.concurrent.Executors
 
 /** What the drawer shows, and what a search in it finds. */
@@ -30,10 +28,9 @@ class Finds(private val home: HomeActivity) : Drawer.Host {
     override fun quick(query: String): List<Hit> {
         if (query.length < 2) return emptyList()
         val events = Agenda.coming(Agenda.events, LocalDateTime.now()).map { it.second }.filter { Search.fits(query, it.title, it.place) }.take(2).map { e ->
-            val start = e.start.atZone(ZoneId.systemDefault()).toInstant()
             val day = e.start.format(DateTimeFormatter.ofPattern("EEE d MMM"))
-            val time = if (e.allDay) "all day" else DateFormat.getTimeFormat(home).format(Date.from(start))
-            Hit(e.title, listOf("$day, $time", e.place).filter { it.isNotEmpty() }.joinToString("  ·  "), R.drawable.ic_day) { home.openCalendar(start.toEpochMilli()) }
+            val time = if (e.allDay) "all day" else home.timeOfDay(e.start)
+            Hit(e.title, listOf("$day, $time", e.place).filter { it.isNotEmpty() }.joinToString("  ·  "), R.drawable.ic_day) { home.openCalendar(e.start.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()) }
         }
         val places = Search.SETTINGS.filter { Search.fits(query, it.name, it.words) }.sortedBy { if (Search.fits(query, it.name)) 0 else 1 }.take(2).map {
             Hit(it.name, "Phone settings", R.drawable.ic_settings) { home.startSafely(Intent(it.action)) || home.startSafely(Intent(Settings.ACTION_SETTINGS)) }

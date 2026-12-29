@@ -21,7 +21,7 @@ fun HomeActivity.itemMenu(h: Held) {
         if (from is Place.Cell) offer("Rename", R.drawable.ic_edit) { rename(item) }
         if (from == Place.New) {
             offer("Add to Home Screen", R.drawable.ic_plus) { allApps.close(); add(item) }
-            if (h.suggested) offer("Don't Suggest", R.drawable.ic_hide) { store.unsuggested += app.id; blocks.refresh() }
+            if (h.suggested) offer("Don’t Suggest", R.drawable.ic_hide) { store.unsuggested += app.id; blocks.refresh() }
             else offer("Hide App", R.drawable.ic_hide) {
                 store.hidden += app.id
                 allApps.changed()
@@ -81,7 +81,7 @@ private fun HomeActivity.rename(item: Item) = question("Rename", "Save", field =
 }
 
 private fun HomeActivity.sizeFolder(at: Place.Cell, side: Int) {
-    val new = Edit.sizeFolder(screen, at, side) ?: return toast("There isn't room")
+    val new = Edit.sizeFolder(screen, at, side) ?: return toast("There isn’t room")
     val item = screen[at]!!
     apply(new)
     val to = new.pages.indexOfFirst { p -> p.items.any { it.type == "folder" && it.apps == item.apps } }

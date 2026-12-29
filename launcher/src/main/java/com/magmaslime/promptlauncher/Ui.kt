@@ -14,13 +14,17 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.provider.Settings
 import android.text.TextUtils
+import android.text.format.DateFormat
 import android.util.TypedValue
 import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.Collections
+import java.util.Date
 import java.util.WeakHashMap
 
 // What every screen of the launcher is put together from.
@@ -102,6 +106,9 @@ fun Canvas.fit(words: String, x: Float, y: Float, room: Float, paint: Paint) = d
 // ---- the phone
 
 fun Context.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+/** A time the way the phone shows it, with 12 or 24 hours. */
+fun Context.timeOfDay(t: LocalDateTime): String = DateFormat.getTimeFormat(this).format(Date.from(t.atZone(ZoneId.systemDefault()).toInstant()))
 
 /** Goes to a screen outside the launcher. False if this phone has none for it. */
 fun Context.startSafely(i: Intent) = try {

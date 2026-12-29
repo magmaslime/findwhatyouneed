@@ -105,7 +105,7 @@ private fun HomeActivity.handOver(ask: String) {
     val text = Prompt.forChat(ask, screen, apps.names, mostUsed())
     toClipboard("Launcher request", text)
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-    if (startSafely(Intent(send).setPackage(CLAUDE))) toast("Copy Claude's reply, then hold an empty spot on the home screen, tap ••• and choose Paste a Layout")
+    if (startSafely(Intent(send).setPackage(CLAUDE))) toast("Copy Claude’s reply, then hold an empty spot on the home screen, tap ••• and choose Paste a Layout")
     else startSafely(Intent.createChooser(send, "Send to Claude"))
 }
 
@@ -113,10 +113,10 @@ private fun HomeActivity.handOver(ask: String) {
 fun HomeActivity.paste() {
     val clip = getSystemService(ClipboardManager::class.java).primaryClip
     val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this).toString() else ""
-    val json = Layout.extractJson(text) ?: return toast("There's no layout on the clipboard. Copy Claude's whole reply first.")
+    val json = LayoutReader.find(text) ?: return toast("There’s no layout on the clipboard. Copy Claude’s whole reply first.")
     val parsed = Layout.parse(json, apps.ids)
     apply(parsed.layout)
-    toast(if (parsed.problems.isEmpty()) "New layout applied" else "Applied. ${parsed.problems.size} thing(s) didn't fit and were moved or left out.")
+    toast(if (parsed.problems.isEmpty()) "New layout applied" else "Applied. ${parsed.problems.size} thing(s) didn’t fit and were moved or left out.")
 }
 
 /** The API key, and which model answers. */
@@ -153,7 +153,7 @@ fun HomeActivity.claudeSettings() {
             if (typed.isNotEmpty()) try {
                 store.apiKey = typed
             } catch (_: Exception) {
-                toast("This phone couldn't store the key safely, so it wasn't saved")
+                toast("This phone couldn’t store the key safely, so it wasn’t saved")
             }
         }
         .setNegativeButton("Close", null).show()

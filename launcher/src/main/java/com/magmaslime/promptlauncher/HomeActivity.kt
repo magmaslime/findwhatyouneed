@@ -761,7 +761,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     /** The phone's own photo picker: recent pictures in a grid, and albums. Only what is picked can be read. File browsing is for phones without it. */
     fun pickPicture(code: Int) = request(
-        code, "There's no app to pick a picture with",
+        code, "There’s no app to pick a picture with",
         Intent("android.provider.action.PICK_IMAGES").setType("image/*"),
         Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),
     )

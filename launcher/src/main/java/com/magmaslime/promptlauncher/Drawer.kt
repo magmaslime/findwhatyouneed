@@ -431,14 +431,8 @@ class Drawer(context: Context, list: List<App>, height: Int, private val host: H
     }
 
     /** Whether a sideways swipe that begins here belongs to something else than the pages. */
-    fun keeps(x: Float, y: Float): Boolean = listOf(marks, shelf, field).any { v -> v.isShown && over(v, x, y) }
-    fun overLetters(x: Float, y: Float) = letters.isShown && over(letters, x, y)
-
-    private fun over(v: View, x: Float, y: Float): Boolean {
-        val p = IntArray(2)
-        v.getLocationInWindow(p)
-        return x >= p[0] && x < p[0] + v.width && y >= p[1] && y < p[1] + v.height
-    }
+    fun keeps(x: Float, y: Float): Boolean = listOf(marks, shelf, field).any { v -> v.isShown && v.inWindow().contains(x, y) }
+    fun overLetters(x: Float, y: Float) = letters.isShown && letters.inWindow().contains(x, y)
 
     fun canPull() = !results.isShown || !results.canScrollVertically(-1)
 

@@ -8,20 +8,27 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import kotlin.math.abs
 
 /** Finds apps by name, initials, Japanese spelled in Latin letters, purpose, or a name that is slightly wrong. */
 object Search {
     /** An app prepared for searching. */
     class Entry(val id: String, label: String) {
         val name = plain(label)
-        val words = name.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() } +
-            // CamelCase names, such as AnkiDroid, have words inside.
-            label.split(Regex("(?<=[a-z])(?=[A-Z])|[^\\p{L}\\p{N}]+")).drop(1).map { plain(it) }.filter { it.isNotEmpty() }
-        val initials = name.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.joinToString("") { it.take(1) }
+        private val spaced = name.split(BETWEEN).filter { it.isNotEmpty() }
+
+        // CamelCase names, such as AnkiDroid, have words inside.
+        val words = spaced + label.split(INSIDE).drop(1).map { plain(it) }.filter { it.isNotEmpty() }
+        val initials = spaced.joinToString("") { it.take(1) }
         val sound = romaji(name)
         val parts = id.lowercase().substringBefore('/').split('.', '_').filter { it.length > 2 && it !in COMMON }
     }
 
+    private val BETWEEN = Regex("[^\\p{L}\\p{N}]+")
+    private val INSIDE = Regex("(?<=[a-z])(?=[A-Z])|[^\\p{L}\\p{N}]+")
+
+    /** Accents, once they are characters of their own. */
+    private val MARKS = Regex("[\\u0300-\\u036F]")
     private val COMMON = setOf("com", "android", "app", "apps", "net", "org", "mobile", "client", "main", "air", "sec")
 
     /** What people call things that apps don't mention in their names. Matched against ids and names. */
@@ -39,8 +46,9 @@ object Search {
         "flat|apartment|rent" to "rent|suumo", "dating" to "tinder|bumble|pairs",
     ).map { (words, ids) -> words.split('|') to Regex(ids) }
 
+    /** How names and what is typed are compared: without accents, capitals or the width of Japanese letters. */
     fun plain(s: String): String {
-        val open = Normalizer.normalize(Normalizer.normalize(s, Normalizer.Form.NFKC), Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036F]"), "")
+        val open = Normalizer.normalize(Normalizer.normalize(s, Normalizer.Form.NFKC), Normalizer.Form.NFD).replace(MARKS, "")
         return buildString {
             // Hiragana and katakana count as the same.
             for (c in Normalizer.normalize(open, Normalizer.Form.NFC).lowercase()) append(if (c in '\u3041'..'\u3096') c + 0x60 else c)
@@ -83,7 +91,7 @@ object Search {
 
     /** Single-letter mistakes between [a] and [b]: wrong, missing, extra or swapped letters. Gives up above [most]. */
     fun mistakes(a: String, b: String, most: Int): Int {
-        if (kotlin.math.abs(a.length - b.length) > most) return most + 1
+        if (abs(a.length - b.length) > most) return most + 1
         val d = Array(a.length + 1) { i -> IntArray(b.length + 1) { j -> if (i == 0) j else if (j == 0) i else 0 } }
         for (i in 1..a.length) for (j in 1..b.length) {
             d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
@@ -159,7 +167,7 @@ object Search {
             to.sign == "°F" -> v * 9 / 5 + 32
             else -> (v - 32) * 5 / 9
         }
-        fun show(d: Double, m: Measure) = BigDecimal(d).round(MathContext(if (kotlin.math.abs(d) < 1000) 4 else 7)).stripTrailingZeros().toPlainString() + (if (m.kind == 't') "" else " ") + m.sign
+        fun show(d: Double, m: Measure) = BigDecimal(d).round(MathContext(if (abs(d) < 1000) 4 else 7)).stripTrailingZeros().toPlainString() + (if (m.kind == 't') "" else " ") + m.sign
         return Answer(show(r, to), "${show(v, from)} is")
     }
 
@@ -168,15 +176,16 @@ object Search {
         "france" to "Europe/Paris", "germany" to "Europe/Berlin", "india" to "Asia/Kolkata", "california" to "America/Los_Angeles", "san francisco" to "America/Los_Angeles", "washington" to "America/New_York", "hawaii" to "Pacific/Honolulu",
     )
 
+    private val WHEN = Regex("time (?:in|at) (.{2,})|(.{2,}) time")
+
     private fun time(q: String, now: ZonedDateTime): Answer? {
-        val s = q.trim().lowercase()
-        val place = (Regex("time (?:in|at) (.{2,})").matchEntire(s) ?: Regex("(.{2,}) time").matchEntire(s))?.groupValues?.get(1)?.trim() ?: return null
+        val place = WHEN.matchEntire(q.trim().lowercase())?.groupValues?.drop(1)?.first { it.isNotEmpty() }?.trim() ?: return null
         val zone = LANDS[place] ?: ZoneId.getAvailableZoneIds().filter { '/' in it && !it.startsWith("Etc") && !it.startsWith("System") }
             .firstOrNull { it.substringAfterLast('/').replace('_', ' ').equals(place, true) } ?: return null
         val there = now.withZoneSameInstant(ZoneId.of(zone))
         val day = there.toLocalDate().compareTo(now.toLocalDate())
-        val when_ = there.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(Locale.getDefault()))
-        return Answer(when_, "In ${place.split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }}" + if (day > 0) ", tomorrow" else if (day < 0) ", yesterday" else "")
+        val clock = there.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(Locale.getDefault()))
+        return Answer(clock, "In ${place.split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }}" + if (day > 0) ", tomorrow" else if (day < 0) ", yesterday" else "")
     }
 
     // ---- places in the phone's settings

@@ -335,7 +335,7 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
         try {
             Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(context.getSystemService("statusbar"))
         } catch (_: Exception) {
-            context.toast("This phone doesn't allow that gesture")
+            context.toast("This phone doesn’t allow that gesture")
         }
     }
 

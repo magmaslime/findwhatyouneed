@@ -7,8 +7,8 @@ import android.os.Build
 import android.provider.Settings
 import android.text.format.DateFormat
 import java.time.DayOfWeek
+import java.time.LocalDateTime
 import java.time.format.TextStyle
-import java.util.GregorianCalendar
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -18,7 +18,7 @@ fun HomeActivity.settings() {
     val rows = Rows(this)
     lateinit var fill: () -> Unit
     fun change(new: Layout?) {
-        if (new == null) toast("There isn't room for everything with that grid") else apply(new)
+        if (new == null) toast("There isn’t room for everything with that grid") else apply(new)
         fill()
     }
     fun theme(new: Theme) = change(screen.copy(theme = new))
@@ -104,7 +104,7 @@ fun HomeActivity.settings() {
 
 /** For what Android switches on in its own settings only, and first blocks for apps from outside the Play Store. */
 fun HomeActivity.allow(page: String) {
-    val note = if (Build.VERSION.SDK_INT >= 33) "\n\nIf it's greyed out or “restricted”: tap App info here, then the three dots at the top right, then Allow restricted settings, and try again." else ""
+    val note = if (Build.VERSION.SDK_INT >= 33) "\n\nIf it’s greyed out or “restricted”: tap App info here, then the three dots at the top right, then Allow restricted settings, and try again." else ""
     AlertDialog.Builder(this).setMessage("Turn on Prompt Launcher in the list that opens.$note")
         .setPositiveButton("Continue") { _, _ -> startSafely(Intent(page)) }
         .setNeutralButton("App info") { _, _ -> openAppInfo() }
@@ -130,7 +130,6 @@ fun HomeActivity.askHowToLock() {
 fun HomeActivity.focusSheet() {
     val rows = Rows(this)
     lateinit var fill: () -> Unit
-    fun clock(t: Int) = DateFormat.getTimeFormat(this).format(GregorianCalendar(2000, 0, 1, t / 60, t % 60).time)
     fill = {
         rows.clear()
         rows.section("Now showing")
@@ -145,7 +144,7 @@ fun HomeActivity.focusSheet() {
                 followClock(now = true)
                 fill()
             }
-            fun time(name: String, at: Int, done: (Int) -> Unit) = rows.link(name, clock(at)) {
+            fun time(name: String, at: Int, done: (Int) -> Unit) = rows.link(name, timeOfDay(LocalDateTime.of(2000, 1, 1, at / 60, at % 60))) {
                 TimePickerDialog(this, { _, h, min -> done(h * 60 + min) }, at / 60, at % 60, DateFormat.is24HourFormat(this)).show()
             }
             rows.section(m.name)
@@ -182,7 +181,7 @@ fun HomeActivity.powerSheet() {
     rows.section("This launcher")
     lines.forEach { (name, value) -> rows.link(name, value) {} }
     rows.section("Next to other apps")
-    rows.link("Open Android's battery page", note = "Lists every app's share. Only Android can see the others.") { startSafely(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) }
+    rows.link("Open Android’s battery page", note = "Lists every app’s share. Only Android can see the others.") { startSafely(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) }
     rows.link("Copy these numbers") {
         toClipboard("Power use", lines.joinToString("\n") { "${it.first}: ${it.second}" })
         toast("Copied")

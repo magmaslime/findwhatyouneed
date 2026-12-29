@@ -157,7 +157,7 @@ class Apps(private val context: Context) {
         action()
         true
     } catch (_: Exception) {
-        Toast.makeText(context, "Couldn't open that app", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Couldn’t open that app", Toast.LENGTH_SHORT).show()
         false
     }
 
