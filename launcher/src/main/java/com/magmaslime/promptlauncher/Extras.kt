@@ -19,8 +19,9 @@ import android.net.Uri
 import android.util.LruCache
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import java.time.LocalDate
 import java.time.LocalDateTime
-import java.util.Calendar
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.cos
@@ -125,6 +126,7 @@ class ScreenTimeTile(context: Context, private val usage: Usage, private val nam
 @SuppressLint("ViewConstructor")
 class BreatheTile(context: Context) : Tile(context, 3_600_000) {
     private var started = 0L
+    private var water: Shader? = null
 
     init {
         setOnClickListener {
@@ -134,9 +136,13 @@ class BreatheTile(context: Context) : Tile(context, 3_600_000) {
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, was: Int, wasHigh: Int) {
+        if (w > 0) water = RadialGradient(w / 2f, w * 0.43f, w * 0.75f, 0xFF17545C.toInt(), 0xFF05161B.toInt(), Shader.TileMode.CLAMP)
+    }
+
     override fun onDraw(canvas: Canvas) {
         val s = width.toFloat()
-        paint.shader = RadialGradient(s / 2, s * 0.43f, s * 0.75f, 0xFF17545C.toInt(), 0xFF05161B.toInt(), Shader.TileMode.CLAMP)
+        paint.shader = water
         card(canvas, Color.WHITE)
         val t = System.currentTimeMillis() - started
         val on = started != 0L && t < 60_000
@@ -174,7 +180,7 @@ class CountdownTile(context: Context, private val title: String?, private val da
                 canvas.drawCircle(s * 0.95f, height * 0.98f, s * r, paint)
             }
         }
-        val left = days(date, Calendar.getInstance())
+        val left = days(date, LocalDate.now())
         val w = paint.lettering(s * 0.34f, Color.WHITE, Face.bold).measureText("$left")
         if (w > s * 0.78f) paint.textSize *= s * 0.78f / w
         canvas.drawText("$left", s * 0.1f, s * 0.38f, paint)
@@ -185,14 +191,12 @@ class CountdownTile(context: Context, private val title: String?, private val da
     }
 
     companion object {
-        /** From [now] to [date], yyyy-MM-dd, or to the next New Year without one. Past dates count as today. */
-        fun days(date: String?, now: Calendar): Long {
-            val to = Calendar.getInstance().apply { clear() }
-            val p = date?.split('-')?.mapNotNull { it.toIntOrNull() }
-            if (p?.size == 3) to.set(p[0], p[1] - 1, p[2], 12, 0) else to.set(now.get(Calendar.YEAR) + 1, 0, 1, 12, 0)
-            val from = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, 12); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0) }
-            // Noon to noon, rounded, so clock changes don't cost a day.
-            return Math.round((to.timeInMillis - from.timeInMillis) / 86_400_000.0).coerceAtLeast(0)
+        /** From [today] to [date], yyyy-MM-dd, or to the next New Year without one. Past dates count as today. */
+        fun days(date: String?, today: LocalDate): Long {
+            val p = date?.split('-')?.mapNotNull { it.toLongOrNull() }.orEmpty()
+            // A day that a month doesn't have runs on into the next one.
+            val to = if (p.size == 3) LocalDate.of(p[0].toInt(), 1, 1).plusMonths(p[1] - 1).plusDays(p[2] - 1) else LocalDate.of(today.year + 1, 1, 1)
+            return ChronoUnit.DAYS.between(today, to).coerceAtLeast(0)
         }
     }
 }

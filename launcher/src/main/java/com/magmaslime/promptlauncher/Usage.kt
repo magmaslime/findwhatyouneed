@@ -6,7 +6,8 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.Process
-import java.util.Calendar
+import java.time.Instant
+import java.time.ZoneId
 import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.exp
@@ -36,10 +37,8 @@ class Usage(private val context: Context, private val store: Store) {
 
     /** Milliseconds each app has been in front since midnight. */
     fun today(now: Long): Map<String, Long> = try {
-        val start = Calendar.getInstance().apply {
-            timeInMillis = now
-            for (f in listOf(Calendar.HOUR_OF_DAY, Calendar.MINUTE, Calendar.SECOND, Calendar.MILLISECOND)) set(f, 0)
-        }.timeInMillis
+        val here = ZoneId.systemDefault()
+        val start = Instant.ofEpochMilli(now).atZone(here).toLocalDate().atStartOfDay(here).toInstant().toEpochMilli()
         val found = mutableListOf<Triple<Int, String, Long>>()
         val events = context.getSystemService(UsageStatsManager::class.java).queryEvents(start, now)
         val e = UsageEvents.Event()
@@ -71,8 +70,7 @@ class Usage(private val context: Context, private val store: Store) {
         while (events.hasNextEvent()) {
             events.getNextEvent(e)
             readTo = maxOf(readTo, e.timeStamp)
-            @Suppress("DEPRECATION")
-            if (e.eventType != UsageEvents.Event.MOVE_TO_FOREGROUND) continue
+            if (e.eventType != OPENED) continue
             // Moving between screens of one app is still one visit.
             if (e.packageName != last) found += Opened(e.packageName, e.timeStamp)
             last = e.packageName
@@ -86,7 +84,12 @@ class Usage(private val context: Context, private val store: Store) {
         private const val HOUR = 3_600_000L
         private const val DAY = 24 * HOUR
 
-        /** Adds up time in front from (event type, app, time). 1 is an app opening, 2 closing, 16 the screen going off. */
+        // Android 8 has the first two under other names, and tells nothing of the screen.
+        private const val OPENED = UsageEvents.Event.ACTIVITY_RESUMED
+        private const val LEFT = UsageEvents.Event.ACTIVITY_PAUSED
+        private const val SCREEN_OFF = UsageEvents.Event.SCREEN_NON_INTERACTIVE
+
+        /** Adds up time in front from (event type, app, time). */
         fun spent(events: List<Triple<Int, String, Long>>, now: Long): Map<String, Long> {
             val total = HashMap<String, Long>()
             var front: String? = null
@@ -96,9 +99,9 @@ class Usage(private val context: Context, private val store: Store) {
                 front = null
             }
             for ((type, app, at) in events) when (type) {
-                1 -> { close(at); front = app; since = at }
-                2 -> if (app == front) close(at)
-                16 -> close(at)
+                OPENED -> { close(at); front = app; since = at }
+                LEFT -> if (app == front) close(at)
+                SCREEN_OFF -> close(at)
             }
             close(now)
             return total

@@ -34,11 +34,16 @@ import kotlin.math.sin
 @SuppressLint("ViewConstructor")
 abstract class Tile(context: Context, private val every: Long) : View(context) {
     protected val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shape = Path()
     private val tick = object : Runnable {
         override fun run() {
             invalidate()
             postDelayed(this, every - System.currentTimeMillis() % every)
         }
+    }
+
+    init {
+        lift { it.set(0, 0, width, height) }
     }
 
     override fun onVisibilityAggregated(visible: Boolean) {
@@ -55,10 +60,6 @@ abstract class Tile(context: Context, private val every: Long) : View(context) {
     override fun onDetachedFromWindow() {
         removeCallbacks(tick)
         super.onDetachedFromWindow()
-    }
-
-    init {
-        lift { it.set(0, 0, width, height) }
     }
 
     /** The card itself, shaded from [colour] to [low], or painted with a shader that was set before. */
@@ -82,8 +83,6 @@ abstract class Tile(context: Context, private val every: Long) : View(context) {
         draw()
         canvas.restore()
     }
-
-    private val shape = Path()
 }
 
 /** A card that stays low however tall its place is, in the middle of it. */

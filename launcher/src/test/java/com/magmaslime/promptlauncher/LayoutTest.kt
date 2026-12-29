@@ -2,7 +2,6 @@ package com.magmaslime.promptlauncher
 
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.util.Calendar
 import kotlin.random.Random
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -13,6 +12,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+
+/** Nothing on [page] overlaps or sticks out. */
+fun assertSound(page: Page) = page.items.forEach { assertTrue("$it", page.copy(items = page.items - it).fits(it)) }
 
 class LayoutTest {
     private val known = setOf("a", "b", "c", "d")
@@ -40,7 +42,7 @@ class LayoutTest {
         )
         val page = p.layout.pages[0]
         assertEquals(listOf("a", "b", null), page.items.map { it.app })
-        page.items.forEachIndexed { i, it -> assertTrue(page.fits(it, ignore = i)) }
+        assertSound(page)
         assertEquals(5, p.problems.size) // overlap, unknown app, colour, outside, type
     }
 
@@ -175,11 +177,9 @@ class LayoutTest {
     }
 
     @Test fun countsDays() {
-        val now = Calendar.getInstance().apply { set(2026, 11, 22, 23, 59, 0) }
-        assertEquals(10, CountdownTile.days(null, now))
-        assertEquals(0, CountdownTile.days("2026-12-22", now))
-        assertEquals(1, CountdownTile.days("2026-12-23", now))
-        assertEquals(0, CountdownTile.days("2020-01-01", now))
+        val today = LocalDate.of(2026, 12, 22)
+        for ((date, days) in listOf(null to 10L, "2026-12-22" to 0L, "2026-12-23" to 1L, "2027-1-1" to 10L, "2027-02-30" to 70L, "2020-01-01" to 0L))
+            assertEquals(date, days, CountdownTile.days(date, today))
     }
 
     @Test fun stacksSurviveSaving() {

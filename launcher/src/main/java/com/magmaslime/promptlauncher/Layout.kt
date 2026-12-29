@@ -59,11 +59,11 @@ data class Item(
 }
 
 data class Page(val cols: Int, val rows: Int, val items: List<Item>) {
-    /** True if [item] is inside the grid and touches nothing except the item at [ignore]. */
-    fun fits(item: Item, ignore: Int = -1): Boolean =
+    /** True if [item] is inside the grid and touches nothing. */
+    fun fits(item: Item): Boolean =
         item.x >= 0 && item.y >= 0 && item.w >= 1 && item.h >= 1 &&
             item.x + item.w <= cols && item.y + item.h <= rows &&
-            items.withIndex().none { (i, o) -> i != ignore && o.overlaps(item) }
+            items.none { it.overlaps(item) }
 
     /** [item] moved to the first gap that holds it, or null if the page is full. */
     fun place(item: Item): Item? {

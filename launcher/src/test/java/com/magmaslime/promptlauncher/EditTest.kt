@@ -78,7 +78,7 @@ class EditTest {
         for (c in 3..7) for (r in 4..10) {
             val g = Edit.regrid(start, c, r)!!
             assertEquals(Edit.apps(start), Edit.apps(g))
-            for (p in g.pages) p.items.forEachIndexed { i, x -> assertTrue(p.fits(x, ignore = i)) }
+            g.pages.forEach(::assertSound)
         }
     }
 
@@ -113,7 +113,7 @@ class EditTest {
                 else -> Edit.toCell(l, from, item, to, r.nextInt(4), r.nextInt(6))
             } ?: return@repeat
             assertEquals(contents(l), contents(new))
-            for (p in new.pages) p.items.forEachIndexed { i, x -> assertTrue(p.fits(x, ignore = i)) }
+            new.pages.forEach(::assertSound)
             l = new
         }
     }
