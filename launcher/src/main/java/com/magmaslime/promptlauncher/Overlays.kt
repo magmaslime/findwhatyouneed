@@ -9,7 +9,9 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -19,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlin.math.abs
 
 /** Something in front of the home screen that closes when tapped outside. [onMove] hears how far open it is, 0 to 1. */
 @SuppressLint("ViewConstructor")
@@ -40,7 +43,12 @@ abstract class Overlay(context: Context, damping: Float, private val onMove: (Fl
         open.animateTo(1f)
     }
 
-    fun dismiss(atOnce: Boolean = false) {
+    /** How far open it is, moves with a finger, and where it goes when let go. */
+    protected val at get() = open.value
+    protected fun follow(to: Float) = open.follow(to)
+    protected fun settle(speed: Float) = open.animateTo(1f, speed)
+
+    fun dismiss(atOnce: Boolean = false, speed: Float? = null) {
         if (gone) return
         gone = true
         onGone()
@@ -51,7 +59,8 @@ abstract class Overlay(context: Context, damping: Float, private val onMove: (Fl
         if (atOnce) {
             open.stop()
             finish()
-        } else open.animateTo(0f) { finish() }
+        } else if (speed != null) open.animateTo(0f, speed) { finish() }
+        else open.animateTo(0f) { finish() }
     }
 
     /** A closing overlay no longer catches touches. */
@@ -132,6 +141,8 @@ class PopMenu(
 @SuppressLint("ViewConstructor")
 class Sheet(context: Context, title: String, bottom: Int, content: View, done: (() -> Unit)?, onMove: (Float) -> Unit, onGone: () -> Unit) : Overlay(context, 0.9f, onMove, onGone) {
     private val panel = LinearLayout(context)
+    private val body: ViewGroup
+    private val tall = resources.displayMetrics.heightPixels * 0.8f
     val heading = TextView(context)
 
     init {
@@ -165,20 +176,64 @@ class Sheet(context: Context, title: String, bottom: Int, content: View, done: (
         })
         panel.addView(head)
         // Long lists scroll by themselves.
-        val body = content as? ListView ?: ScrollView(context).apply {
+        body = content as? ListView ?: ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
             addView(content)
         }
         body.setPadding(dp(14), 0, dp(14), bottom + dp(16))
         panel.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        addView(panel, LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.8f).toInt(), Gravity.BOTTOM))
+        addView(panel, LayoutParams(MATCH_PARENT, tall.toInt(), Gravity.BOTTOM))
+    }
+
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var from = 1f
+    private var pulled = false
+    private var speed: VelocityTracker? = null
+
+    /** It can be pulled down by its top, or anywhere while its content is not scrolled. */
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            downX = e.x
+            downY = e.y
+            pulled = false
+            speed?.recycle()
+            speed = VelocityTracker.obtain()
+        }
+        speed?.addMovement(e)
+        val down = e.y - downY
+        if (e.actionMasked == MotionEvent.ACTION_MOVE && down > slop && down > 1.5f * abs(e.x - downX) && downY > panel.top &&
+            (downY < panel.top + body.top || !body.canScrollVertically(-1))
+        ) {
+            pulled = true
+            downY = e.y
+            from = at
+        }
+        return pulled
+    }
+
+    @SuppressLint("ClickableViewAccessibility") // tapping outside is still a click
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!pulled) return super.onTouchEvent(e)
+        speed?.addMovement(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> follow((from - (e.y - downY) / tall).coerceAtMost(1f))
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                pulled = false
+                val fast = speed?.run { computeCurrentVelocity(1000); yVelocity } ?: 0f
+                // Thrown down, or left more than a third of the way down.
+                if (e.actionMasked == MotionEvent.ACTION_UP && (fast > dp(700) || (at < 0.67f && fast > -dp(300)))) dismiss(speed = -fast / tall) else settle(-fast / tall)
+            }
+        }
+        return true
     }
 
     override fun place(at: Float) {
         background?.alpha = (at.coerceIn(0f, 1f) * 89).toInt()
         // Keeps covering the bottom edge while it bounces.
-        panel.translationY = (1 - at).coerceAtLeast(0f) * resources.displayMetrics.heightPixels * 0.8f
+        panel.translationY = (1 - at).coerceAtLeast(0f) * tall
     }
 }
 

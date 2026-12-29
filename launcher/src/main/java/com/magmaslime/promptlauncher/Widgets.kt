@@ -9,14 +9,15 @@ import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.BatteryManager
 import android.graphics.drawable.GradientDrawable
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -135,11 +136,12 @@ class Palette(val card: Int, val low: Int, val text: Int, val faint: Int, val fi
     }
 }
 
+/** As much of [words] as there is [room] for. */
+fun Paint.short(words: String, room: Float) =
+    if (measureText(words) <= room) words else words.take(breakText(words, true, (room - measureText("…")).coerceAtLeast(0f), null)).trimEnd() + "…"
+
 /** Draws [words] left aligned, shortened to [room]. */
-fun Canvas.fit(words: String, x: Float, y: Float, room: Float, paint: Paint) {
-    val s = if (paint.measureText(words) <= room) words else words.take(paint.breakText(words, true, (room - paint.measureText("…")).coerceAtLeast(0f), null)).trimEnd() + "…"
-    drawText(s, x, y, paint)
-}
+fun Canvas.fit(words: String, x: Float, y: Float, room: Float, paint: Paint) = drawText(paint.short(words, room), x, y, paint)
 
 /** A clock whose marks follow the edge of the card. */
 @SuppressLint("ViewConstructor")
@@ -199,40 +201,72 @@ class ClockTile(context: Context) : Tile(context, 1000) {
     }
 }
 
-/** The time as poster lettering: hours solid, minutes in outline, with the date and weather around it. */
+/** The big clock and the weather below it, each of which can be tapped. */
+@SuppressLint("ViewConstructor")
+class Hero(context: Context, ink: Int) : FrameLayout(context) {
+    val clock = HeroClock(context, ink)
+    val weather = WeatherLine(context, ink)
+
+    init {
+        clipChildren = false
+        addView(clock)
+        addView(weather)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        clock.layout(0, 0, r - l, b - t)
+        // The clock has worked out by now where its lettering ends.
+        weather.small = clock.small
+        weather.layout(0, (clock.base + clock.small * 0.3f).toInt(), r - l, b - t)
+    }
+}
+
+/** The time as poster lettering: hours solid, minutes in outline, with the date above. */
 @SuppressLint("ViewConstructor")
 class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) {
     private val heavy get() = Face.black
     private val medium get() = Face.medium
 
     init {
-        Weather.attach(this)
         elevation = 0f // lettering straight on the wallpaper, without a card
     }
 
     private val outline = Path()
+    private var size = 0f
+    private var tall = 0f
+
+    /** The size of the words around the time, and the line the digits stand on. */
+    var small = 0f
+        private set
+    var base = 0f
+        private set
+
+    override fun onSizeChanged(width: Int, height: Int, was: Int, wasHigh: Int) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        // Sized by the widest digits, so the lettering doesn't jump from minute to minute.
+        paint.typeface = heavy
+        paint.letterSpacing = -0.04f
+        paint.textSize = 100f
+        size = minOf(100 * w * 0.94f / paint.measureText("00 00"), h * 0.74f)
+        tall = size * 0.71f
+        small = (h * 0.095f).coerceAtMost(w * 0.06f)
+        // One row of words above the digits and two below, together in the middle.
+        base = (h + tall) / 2 - small * 0.4f
+    }
 
     override fun onDraw(canvas: Canvas) {
         val now = Date()
         val hours = SimpleDateFormat(if (android.text.format.DateFormat.is24HourFormat(context)) "HH" else "h", Locale.getDefault()).format(now)
         val minutes = SimpleDateFormat("mm", Locale.getDefault()).format(now)
         val date = SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM"), Locale.getDefault()).format(now)
-        val w = width.toFloat()
-        val h = height.toFloat()
         paint.color = ink
         paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.LEFT
-
-        // Sized by the widest digits, so the lettering doesn't jump from minute to minute.
         paint.typeface = heavy
         paint.letterSpacing = -0.04f
-        paint.textSize = 100f
-        val size = minOf(100 * w * 0.94f / paint.measureText("00 00"), h * 0.74f)
         paint.textSize = size
-        val tall = size * 0.71f
         val left = 14 * resources.displayMetrics.density // in line with the icons below
-        val small = (h * 0.095f).coerceAtMost(w * 0.06f)
-        val base = (h + tall) / 2
         canvas.drawText(hours, left, base, paint)
         val next = left + paint.measureText(hours) + size * 0.13f
         paint.style = Paint.Style.STROKE
@@ -249,15 +283,75 @@ class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) 
         paint.typeface = medium
         paint.textSize = small
         canvas.drawText(date, left + size * 0.03f, base - tall - small * 0.9f, paint)
-        Weather.now?.let {
-            paint.alpha = 190
-            canvas.drawText("${it.degrees}°  ${it.words}", left + size * 0.03f, base + small * 1.75f, paint)
-        }
         contentDescription = "$hours:$minutes, $date"
     }
 }
 
-/** The sky over the chosen city. */
+/** What the weather is doing, and below that where, and the one thing worth knowing next. */
+@SuppressLint("ViewConstructor")
+class WeatherLine(context: Context, private val ink: Int) : View(context) {
+    private val unit = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var reach = 0f
+
+    /** The size of the first row's words. */
+    var small = 0f
+
+    init {
+        Weather.attach(this)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val n = Weather.now
+        val left = 14 * unit + small * 0.17f
+        val room = width - 8 * unit
+        val first = small * 1.45f
+        paint.color = ink
+        paint.typeface = Face.medium
+        paint.textSize = small
+        if (n == null) {
+            // Nothing is said while it is still being asked.
+            val words = if (Weather.busy) "" else "Tap for the weather"
+            paint.alpha = 190
+            canvas.fit(words, left, first, room - left, paint)
+            reach = left + paint.measureText(words)
+            contentDescription = "Weather"
+            return
+        }
+        var x = left + Sky.draw(canvas, n.code, n.day, left, first - small * 0.37f, small * 1.2f, ink, fromLeft = true) + small * 0.4f
+        val degrees = "${n.degrees}°"
+        canvas.drawText(degrees, x, first, paint)
+        x += paint.measureText(degrees) + small * 0.32f
+        paint.alpha = 190
+        val next = maxOf(small * 0.66f, 11 * unit)
+        val second = first + next * 1.65f
+        val low = second + next * 0.3f > height
+        val more = if (Weather.hint(context)) "Tap to use your location" else n.line(context)
+        contentDescription = "$degrees ${n.words}, ${n.city}. $more"
+        // On a clock one row high there is only room for one line.
+        val words = if (low) "${n.words}  ·  ${n.city}" else n.words
+        canvas.fit(words, x, first, room - x, paint)
+        reach = (x + paint.measureText(words)).coerceAtMost(room)
+        if (low) return
+
+        paint.textSize = next
+        x = left
+        if (n.here) {
+            Sky.arrow(canvas, x + paint.textSize * 0.36f, second - paint.textSize * 0.36f, paint.textSize * 0.72f, paint.color)
+            x += paint.textSize * 0.98f
+        }
+        // If there is too little room it is the name that gives way, though not all of it.
+        val rest = "  ·  $more"
+        val line = paint.short(n.city, maxOf(room - x - paint.measureText(rest), paint.textSize * 3)) + rest
+        canvas.fit(line, x, second, room - x, paint)
+        reach = maxOf(reach, x + paint.measureText(line)).coerceAtMost(room)
+    }
+
+    /** Beside the words it is still the clock that is tapped. */
+    override fun onTouchEvent(e: MotionEvent) = if (e.actionMasked == MotionEvent.ACTION_DOWN && e.x > reach + 24 * unit) false else super.onTouchEvent(e)
+}
+
+/** The sky over where the user is, or over the chosen city. */
 @SuppressLint("ViewConstructor")
 class WeatherTile(context: Context) : Tile(context, 600_000) {
     init {
@@ -267,18 +361,13 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
     override fun onDraw(canvas: Canvas) {
         val s = width.toFloat()
         val n = Weather.now
-        val grey = n != null && n.code >= 3
-        val (top, bottom) = when {
-            n == null -> 0xFF3A3A3F.toInt() to 0xFF1C1C1E.toInt()
-            !n.day -> 0xFF070B1F.toInt() to 0xFF34407C.toInt()
-            grey -> 0xFF465668.toInt() to 0xFF8C9DAE.toInt()
-            else -> 0xFF1F6FE0.toInt() to 0xFF7CC7FB.toInt()
-        }
+        val (top, bottom) = Sky.colours(n)
         paint.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), top, bottom, Shader.TileMode.CLAMP)
         card(canvas, Color.WHITE)
-        if (n != null) inside(canvas) { air(canvas, n) }
+        if (n != null) inside(canvas) { Sky.air(canvas, paint, width.toFloat(), height.toFloat(), n) }
         paint.color = Color.WHITE
         paint.textAlign = Paint.Align.LEFT
+        contentDescription = if (n == null) "Weather" else "${n.city}, ${n.degrees}° ${n.words}"
         if (width > height * 1.4f && n != null) {
             week(canvas, n)
             return
@@ -291,41 +380,15 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
             canvas.drawText(words, s * 0.11f, s * y, paint)
         }
         text(n?.city ?: Weather.city(context).ifEmpty { "Weather" }, 0.095f, 0.2f)
+        if (n?.here == true) Sky.arrow(canvas, s * 0.11f + paint.measureText(n.city) + s * 0.07f, s * 0.168f, s * 0.065f, Color.WHITE)
         text(if (n == null) "–" else "${n.degrees}°", 0.3f, 0.49f, Face.light)
         if (n == null) {
-            text("Tap to choose a city", 0.08f, 0.87f)
+            if (!Weather.busy) text("Tap for the weather", 0.08f, 0.87f)
             return
         }
         text(n.words, 0.085f, 0.77f)
-        val old = (System.currentTimeMillis() - Weather.at) / 3_600_000
-        text(if (old >= 3) "Updated ${if (old < 48) "$old h" else "${old / 24} days"} ago" else "H ${n.high}°  L ${n.low}°", 0.085f, 0.88f)
-        sky(canvas, s, n)
-    }
-
-    /** What hangs in the sky behind the words: sunlight, stars, or drifting cloud. */
-    private fun air(canvas: Canvas, n: Weather.Now) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        fun glow(x: Float, y: Float, r: Float, colour: Int) {
-            paint.shader = RadialGradient(x, y, r, colour, colour and 0xFFFFFF, Shader.TileMode.CLAMP)
-            canvas.drawCircle(x, y, r, paint)
-            paint.shader = null
-        }
-        paint.color = Color.WHITE
-        if (n.code < 3 && n.day) {
-            glow(w * 0.9f, 0f, maxOf(w * 0.5f, h * 0.9f), 0x8CFFE9A8.toInt())
-        } else if (n.code < 3) {
-            val chance = java.util.Random(7)
-            repeat(34) {
-                paint.color = Color.WHITE
-                paint.alpha = 50 + chance.nextInt(150)
-                canvas.drawCircle(w * chance.nextFloat(), h * 0.75f * chance.nextFloat(), h * (0.003f + 0.005f * chance.nextFloat()), paint)
-            }
-        } else {
-            glow(w * 0.92f, h * 0.02f, h * 0.75f, 0x40FFFFFF)
-            glow(w * 0.55f, -h * 0.12f, h * 0.7f, 0x33FFFFFF)
-            glow(w * 0.12f, h * 1.05f, h * 0.7f, 0x26FFFFFF)
-        }
+        text(n.stale ?: "H ${n.high}°  L ${n.low}°", 0.085f, 0.88f)
+        Sky.draw(canvas, n.code, n.day, s * 0.76f, s * 0.42f, s * 0.28f)
     }
 
     /** Now on the left, what it's doing on the right, and the coming days below. */
@@ -342,19 +405,15 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
             paint.textAlign = align
             canvas.drawText(words, x, y, paint)
         }
-        fun picture(cx: Float, cy: Float, size: Float, of: Weather.Now) {
-            canvas.save()
-            canvas.translate(cx - size * 0.76f, cy - size * 0.4f)
-            paint.textAlign = Paint.Align.LEFT
-            sky(canvas, size, of)
-            canvas.restore()
-        }
-        val old = (System.currentTimeMillis() - Weather.at) / 3_600_000
-        text(n.city, pad, pad + 12 * u, 15f, Paint.Align.LEFT)
+        paint.typeface = medium
+        paint.textSize = 15 * u
+        val city = paint.short(n.city, w - 2 * pad - 70 * u)
+        text(city, pad, pad + 12 * u, 15f, Paint.Align.LEFT)
+        if (n.here) Sky.arrow(canvas, pad + paint.measureText(city) + 11 * u, pad + 7 * u, 10 * u, Color.WHITE)
         text("${n.degrees}°", pad, pad + 54 * u, 42f, Paint.Align.LEFT, Face.light)
-        picture(w - pad - 20 * u, pad + 10 * u, 130 * u, n)
+        Sky.draw(canvas, n.code, n.day, w - pad - 19 * u, pad + 13 * u, 38 * u)
         text(n.words, w - pad, pad + 51 * u, 14f, Paint.Align.RIGHT)
-        text(if (old >= 3) "Updated ${if (old < 48) "$old h" else "${old / 24} days"} ago" else "H ${n.high}°  L ${n.low}°", w - pad, pad + 68 * u, 13f, Paint.Align.RIGHT)
+        text(n.stale ?: "H ${n.high}°  L ${n.low}°", w - pad, pad + 68 * u, 13f, Paint.Align.RIGHT)
         val days = n.days.take(5)
         paint.color = 0x2EFFFFFF
         if (days.isNotEmpty()) canvas.drawRect(pad, h - pad - 73 * u, w - pad, h - pad - 72 * u, paint)
@@ -362,7 +421,7 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
         days.forEachIndexed { i, d ->
             val x = pad + each * (i + 0.5f)
             text(d.name, x, h - pad - 54 * u, 12f, Paint.Align.CENTER)
-            picture(x, h - pad - 33 * u, 95 * u, Weather.Now("", 0, 0, 0, d.code, true))
+            Sky.draw(canvas, d.code, true, x, h - pad - 33 * u, 27 * u)
             val high = "${d.high}°"
             val low = " ${d.low}°"
             paint.textSize = 12.5f * u
@@ -371,44 +430,6 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
             val next = from + paint.measureText(high)
             paint.alpha = 165
             canvas.drawText(low, next, h - pad - 1 * u, paint)
-        }
-    }
-
-    private fun sky(canvas: Canvas, s: Float, n: Weather.Now) {
-        val x = s * 0.76f
-        val y = s * 0.4f
-        if (n.code <= 2) {
-            if (n.day) {
-                paint.color = 0xFFFFD60A.toInt()
-                canvas.drawCircle(x, y, s * 0.085f, paint)
-                paint.strokeWidth = s * 0.02f
-                paint.strokeCap = Paint.Cap.ROUND
-                for (i in 0 until 8) {
-                    val a = i * Math.PI / 4
-                    canvas.drawLine(x + s * 0.12f * cos(a).toFloat(), y + s * 0.12f * sin(a).toFloat(), x + s * 0.15f * cos(a).toFloat(), y + s * 0.15f * sin(a).toFloat(), paint)
-                }
-            } else {
-                val moon = Path().apply { addCircle(x, y, s * 0.1f, Path.Direction.CW) }
-                moon.op(Path().apply { addCircle(x + s * 0.05f, y - s * 0.035f, s * 0.085f, Path.Direction.CW) }, Path.Op.DIFFERENCE)
-                paint.color = 0xFFFFF3C4.toInt()
-                canvas.drawPath(moon, paint)
-            }
-        }
-        if (n.code == 0) return
-        val low = if (n.code <= 2) s * 0.075f else 0f
-        paint.color = Color.WHITE
-        canvas.drawCircle(x - s * 0.07f, y + low, s * 0.055f, paint)
-        canvas.drawCircle(x + s * 0.005f, y + low - s * 0.03f, s * 0.075f, paint)
-        canvas.drawCircle(x + s * 0.08f, y + low + s * 0.005f, s * 0.05f, paint)
-        canvas.drawRoundRect(x - s * 0.125f, y + low, x + s * 0.13f, y + low + s * 0.055f, s * 0.03f, s * 0.03f, paint)
-        if (n.code < 51) return
-        val snow = n.words == "Snow"
-        paint.strokeWidth = s * 0.016f
-        paint.strokeCap = Paint.Cap.ROUND
-        for (i in -1..1) {
-            val dx = x + i * s * 0.07f
-            if (snow) canvas.drawCircle(dx, y + s * 0.11f, s * 0.013f, paint)
-            else canvas.drawLine(dx + s * 0.012f, y + s * 0.09f, dx - s * 0.012f, y + s * 0.14f, paint)
         }
     }
 }

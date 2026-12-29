@@ -16,6 +16,9 @@
     <!-- Asked for only when the brief is tapped: the next events -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
 
+    <!-- Asked for only when "Use my location" is switched on in the forecast: the rough area, never the exact spot -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
     <!-- Asked for only when search is told to find people -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 

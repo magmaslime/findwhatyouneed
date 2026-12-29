@@ -35,7 +35,7 @@ Item types:
 - list: "apps" as rows of names. "show": "text" or "both" (small icon and name). Rows that do not fit are cut off, so allow about one grid row per app.
 - clock, date: optional "format", an Android date pattern such as "HH:mm" or "EEEE d MMMM". Without it the phone's own style is used.
 - calendar: today and the next events at 2x2; 4x2 adds the month; 4x4 gives both more room. - analog: a square clock face with hands, best at 2x2.
-- hero: the time in huge poster lettering with the date above and the weather below; best at 4x2.
+- hero: the time in huge poster lettering with the date above and below it the weather, its place and what comes next, such as rain; best at 4x2.
 - music: what is playing, with buttons; 4x1. Invisible while nothing plays. - weather: the weather now at 2x2; 4x2 adds the coming days. - rings: a square tile with rings for battery, day and year. Best at 2x2.
 - stack: several widgets in one place, swiped up and down. "cards" is a list of two or more of weather, calendar, analog, rings, screentime, breathe, countdown, brief. Best at 2x2.
 - brief: greeting, next calendar events and weather; 4x2. - controls: torch, internet, sound and timer buttons; 4x1.

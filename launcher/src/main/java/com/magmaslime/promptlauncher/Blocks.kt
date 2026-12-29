@@ -71,7 +71,10 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
             "app" -> apps[item.app.orEmpty()]?.let { appView(it, item) } ?: View(context)
             "folder" -> folder(item)
             "suggestions" -> suggestions(item)
-            "hero" -> HeroClock(context, Color.parseColor(item.color ?: theme.text)).tap { v -> CLOCKS.firstNotNullOfOrNull { apps[it] }?.let { actions.open(it, v) } }
+            "hero" -> Hero(context, Color.parseColor(item.color ?: theme.text)).apply {
+                clock.tap { v -> CLOCKS.firstNotNullOfOrNull { apps[it] }?.let { actions.open(it, v) } }
+                weather.tap { actions.weather() }
+            }
             "music" -> MusicCard(context, editing) { actions.player(it) }
             "weather" -> WeatherTile(context).let { sized(it, "Weather", item).tap { actions.weather() } }
             "rings" -> tile(RingsTile(context), "Battery", item, emptyList())

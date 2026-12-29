@@ -231,8 +231,15 @@ class HomeActivity : Activity(), Blocks.Actions {
         freshen()
     }
 
+    private val again = Runnable { freshen() }
+
     private fun freshen() {
-        if (screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" || it.type == "brief" || "weather" in it.cards || "brief" in it.cards } }) Weather.refresh(this)
+        main.removeCallbacks(again)
+        if (screen.pages.any { p -> p.items.any { it.type == "hero" || it.type == "weather" || it.type == "brief" || "weather" in it.cards || "brief" in it.cards } }) {
+            Weather.refresh(this)
+            // Time moves on also while home stays in front.
+            main.postDelayed(again, 600_000)
+        }
     }
 
     override fun onStart() {
@@ -263,6 +270,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         main.removeCallbacks(calm)
         main.removeCallbacks(looker)
         main.removeCallbacks(ahead)
+        main.removeCallbacks(again)
         hurry(false)
         stopMeter()
         away = true
@@ -551,6 +559,11 @@ class HomeActivity : Activity(), Blocks.Actions {
             if (results[0] != PackageManager.PERMISSION_GRANTED && !shouldShowRequestPermissionRationale(names[0])) toast("You can allow contacts in App info, under Permissions")
             return
         }
+        if (request == PLACE_REQUEST && results.isNotEmpty()) {
+            if (results[0] == PackageManager.PERMISSION_GRANTED) Weather.follow(this, true)
+            else if (!shouldShowRequestPermissionRationale(names[0])) toast("You can allow location in App info, under Permissions")
+            return
+        }
         if (request != CALENDAR_REQUEST || results.isEmpty()) return
         if (results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) render()
         // Android stops asking after two refusals.
@@ -605,11 +618,38 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     override fun weather() {
+        Weather.opened(this)
+        val panel = Forecast(this, object : Forecast.Does {
+            override fun follow(on: Boolean) {
+                if (!on || Where.allowed(this@HomeActivity)) Weather.follow(this@HomeActivity, on)
+                else requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), PLACE_REQUEST)
+            }
+
+            override fun chooseCity() = this@HomeActivity.chooseCity()
+            override fun switchLocationOn() { startSafely(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+            override fun source() { startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://open-meteo.com/"))) }
+        })
+        val title = sheet("Weather", panel).heading
+        title.compoundDrawablePadding = dp(8)
+        title.isSingleLine = true
+        title.ellipsize = android.text.TextUtils.TruncateAt.END
+        panel.titled = { name, here, doing ->
+            title.text = if (doing.isEmpty()) name else android.text.SpannableStringBuilder("$name   $doing").apply {
+                for (span in listOf(android.text.style.RelativeSizeSpan(0.7f), android.text.style.ForegroundColorSpan(0x99FFFFFF.toInt()))) setSpan(span, name.length, length, 0)
+            }
+            title.setCompoundDrawablesRelative(if (here) getDrawable(R.drawable.ic_here)!!.apply { setBounds(0, 0, dp(18), dp(18)) } else null, null, null, null)
+        }
+    }
+
+    private fun chooseCity() {
         val field = EditText(this).apply { setText(Weather.city(context)); isSingleLine = true; selectAll() }
         val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(field) }
         AlertDialog.Builder(this).setTitle("Weather for which city?").setView(box)
-            .setMessage("Weather data by Open-Meteo.com. Only the city's name and position are sent.")
-            .setPositiveButton("Save") { _, _ -> field.text.toString().trim().let { if (it.isNotEmpty()) Weather.choose(this, it) } }
+            .setMessage("You can add a region or country, like Paris, Texas. Only the city is sent to Open-Meteo.com.")
+            .setPositiveButton("Save") { _, _ ->
+                val city = field.text.toString().trim()
+                if (city.isNotEmpty()) Weather.look(city) { spot, trouble -> if (spot != null) Weather.choose(this, city, spot) else toast(trouble) }
+            }
             .setNegativeButton("Cancel", null).show()
     }
 
@@ -2716,6 +2756,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     private companion object {
         const val HOME_REQUEST = 1
         const val PEOPLE_REQUEST = 76
+        const val PLACE_REQUEST = 78
 
         /** How long after the last movement the screen may slow down, in milliseconds. */
         const val REST = 3000L
@@ -2724,6 +2765,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val OWN: List<Triple<String, String, (HomeActivity) -> Unit>> = listOf(
             Triple("Launcher settings", "home screen options icons", { it.settings() }),
             Triple("Focus", "work night mode", { it.focusSheet() }),
+            Triple("Weather", "forecast rain temperature location city", { it.weather() }),
             Triple("Live wallpaper", "cats animated background", { it.fitWallpaper(live = true) }),
             Triple("Smoothness check", "fps frame rate hz", { it.checkSmoothness() }),
             Triple("Power use", "battery launcher", { it.powerSheet() }),

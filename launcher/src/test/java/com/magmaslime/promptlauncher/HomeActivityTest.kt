@@ -64,9 +64,25 @@ class FakeInfo {
     }
 }
 
+/** Knows one place by name, wherever that is. */
+@org.robolectric.annotation.Implements(android.location.Geocoder::class)
+class NamedPlaces {
+    @org.robolectric.annotation.Implementation
+    protected fun getFromLocation(lat: Double, lon: Double, most: Int): List<android.location.Address> =
+        name?.let { listOf(android.location.Address(java.util.Locale.ENGLISH).apply { locality = it; adminArea = "Kanagawa" }) }.orEmpty()
+
+    companion object {
+        var name: String? = null
+
+        @JvmStatic
+        @org.robolectric.annotation.Implementation
+        protected fun isPresent() = name != null
+    }
+}
+
 /** Runs the real activity. Set SCREENSHOTS=<folder> to keep pictures of each screen. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w411dp-h870dp-xxhdpi", shadows = [FakeInfo::class])
+@Config(sdk = [34], qualifiers = "w411dp-h870dp-xxhdpi", shadows = [FakeInfo::class, NamedPlaces::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeActivityTest {
     private val names = listOf("Phone", "Chat", "Browser", "Camera", "Maps", "Music", "Mail", "Notes", "Chess", "Racer", "Clock", "Photos")
@@ -75,6 +91,8 @@ class HomeActivityTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
 
     @Before fun start() {
+        // Each test's clock starts at zero again, so what the last one noted by it no longer holds.
+        for ((name, value) in listOf("looked" to -300_001L, "failed" to -60_001L)) Weather::class.java.getDeclaredField(name).apply { isAccessible = true }.setLong(null, value)
         val service = shadowOf(app.getSystemService(LauncherApps::class.java))
         for (n in names) {
             val info = Shadow.newInstanceOf(LauncherActivityInfo::class.java)
@@ -93,16 +111,24 @@ class HomeActivityTest {
         launch()
     }
 
+    /** Where the weather is asked for; nobody answers there unless a test puts a [service] in its place. */
+    private var base = "http://127.0.0.1:1"
+
     private fun launch() {
         // Never the real service from a test.
-        Weather.places = "http://127.0.0.1:1"
-        Weather.forecast = Weather.places
+        Weather.places = base
+        Weather.forecast = base
         controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
         home = controller.get()
         settle()
     }
 
+    private val zone = java.util.TimeZone.getDefault()
+
     @After fun stop() {
+        for (i in 0 until 100) if (Weather.busy) { Thread.sleep(10); settle() }
+        java.util.TimeZone.setDefault(zone)
+        NamedPlaces.name = null
         controller.destroy()
     }
 
@@ -193,7 +219,8 @@ class HomeActivityTest {
     private fun press(name: String) {
         val v = described(name) ?: text(name)
         assertNotNull("nothing called $name", v)
-        val (x, y) = centre(v!!)
+        v!!.requestRectangleOnScreen(android.graphics.Rect(0, 0, v.width, v.height), true)
+        val (x, y) = centre(v)
         touch(x, y)
         settle()
     }
@@ -1506,9 +1533,26 @@ class HomeActivityTest {
 
     private fun goRight() = touch(window.width * 0.8f, window.height * 0.55f, window.width * 0.2f, window.height * 0.55f)
 
-    private fun weather(city: String, code: Int) = app.getSharedPreferences("launcher", 0).edit().putString("city", city)
-        .putString("weather", """{"city":"$city","current":{"temperature_2m":8.4,"weather_code":$code,"is_day":1},"daily":{"time":["2026-12-22","2026-12-23","2026-12-24","2026-12-25","2026-12-26","2026-12-27"],"weather_code":[$code,0,2,3,61,71],"temperature_2m_max":[11.2,12,10,9,8,5],"temperature_2m_min":[2.6,3,2,1,-1,-10]}}""")
-        .putLong("weatherAt", System.currentTimeMillis()).commit()
+    private fun weather(city: String, code: Int, answer: String = answer(java.time.LocalDateTime.now(), code), here: Boolean = false) = app.getSharedPreferences("launcher", 0).edit().putString("city", city)
+        .putString("weather", org.json.JSONObject(answer).put("city", city).put("here", here).toString()).putLong("weatherAt", System.currentTimeMillis()).commit()
+
+    /** An answer written the way the real service writes it, from [now] on. It is wet in the [wet] hours after the one that is going on. */
+    private fun answer(now: java.time.LocalDateTime, code: Int = 2, wet: IntRange = IntRange.EMPTY, kind: Int = 61, chance: Int = 70, offset: Int = java.time.ZoneId.systemDefault().rules.getOffset(now).totalSeconds, degrees: Double = 8.4): String {
+        val from = now.truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+        val times = (0L until 48).map { from.plusHours(it) }
+        val days = (0L until 7).map { now.toLocalDate().plusDays(it) }
+        fun <T> row(of: Iterable<T>) = of.joinToString(",", "[", "]")
+        // Rain is told for the hour before.
+        fun falls(i: Int) = i - 1 in wet
+        return """{"latitude":35.7,"longitude":139.6875,"generationtime_ms":0.21,"utc_offset_seconds":$offset,"timezone":"Asia/Tokyo","timezone_abbreviation":"GMT+9","elevation":40.0,""" +
+            """"current_units":{"time":"iso8601","interval":"seconds","temperature_2m":"°C","apparent_temperature":"°C","relative_humidity_2m":"%","weather_code":"wmo code","is_day":"","wind_speed_10m":"km/h"},""" +
+            """"current":{"time":"$from","interval":900,"temperature_2m":$degrees,"apparent_temperature":${degrees - 3.1},"relative_humidity_2m":62,"weather_code":$code,"is_day":1,"wind_speed_10m":13.7},""" +
+            """"hourly_units":{"time":"iso8601","temperature_2m":"°C","weather_code":"wmo code","is_day":"","precipitation_probability":"%"},""" +
+            """"hourly":{"time":${row(times.map { "\"$it\"" })},"temperature_2m":${row(times.map { "%.1f".format(java.util.Locale.US, 6 - 4 * Math.cos((it.hour - 3) * Math.PI / 12)) })},"weather_code":${row(times.indices.map { if (falls(it)) kind else if (it % 9 < 4) 1 else 3 })},""" +
+            """"is_day":${row(times.map { if (it.hour in 7..16) 1 else 0 })},"precipitation_probability":${row(times.indices.map { if (falls(it)) chance else 5 })}},""" +
+            """"daily_units":{"time":"iso8601","weather_code":"wmo code","temperature_2m_max":"°C","temperature_2m_min":"°C","precipitation_probability_max":"%"},""" +
+            """"daily":{"time":${row(days.map { "\"$it\"" })},"weather_code":[$code,0,2,3,61,71,95],"temperature_2m_max":[11.2,12.0,10.4,9.1,8.0,5.2,7.0],"temperature_2m_min":[2.6,3.0,2.2,1.4,-1.0,-3.6,0.4],"precipitation_probability_max":[${if (wet.isEmpty()) 5 else chance},0,10,20,80,60,null]}}"""
+    }
 
     private fun relaunchCalm() {
         store().save(Preset.calm(store().layout()!!, names.map { "app.${it.lowercase()}" }.toSet(), "app.phone")!!, null)
@@ -1541,7 +1585,8 @@ class HomeActivityTest {
         val card = find { it is MusicCard }
         assertNotNull("music did not show up", card)
         shot("12-music")
-        val (x, y) = centre(card!!)
+        said(card!!) // draws it, which is how it knows where its buttons are
+        val (x, y) = centre(card)
         touch(window.width * 0.9f, y) // next track: must not crash
         touch(x * 0.6f, y) // opens the player
         assertEquals("app.music", store().opens().last().app)
@@ -1560,20 +1605,405 @@ class HomeActivityTest {
         assertEquals(0f, dots.alpha, 0.01f)
     }
 
-    @Test fun readsWeather() {
+    /** Answers like the weather service, and like the one that knows where cities are. */
+    private fun service(answer: () -> String): okhttp3.mockwebserver.MockWebServer {
         val server = okhttp3.mockwebserver.MockWebServer()
-        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"results":[{"name":"Osaka","latitude":34.69,"longitude":135.5}]}"""))
-        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"current":{"temperature_2m":-0.6,"weather_code":71,"is_day":0},"daily":{"temperature_2m_max":[3.4],"temperature_2m_min":[-2.5]}}"""))
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(r: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                val name = r.requestUrl!!.queryParameter("name")
+                val body = when {
+                    r.path!!.startsWith("/v1/forecast") -> answer()
+                    name == "Paris, Texas" -> """{"results":[{"id":4717560,"name":"Paris","latitude":33.66094,"longitude":-95.55551,"country_code":"US","country":"United States","admin1":"Texas"}],"generationtime_ms":0.6}"""
+                    name in listOf("Tokyo", "Osaka") -> """{"results":[{"id":1,"name":"$name","latitude":34.69374,"longitude":135.50218,"country_code":"JP","country":"Japan","admin1":"$name"}],"generationtime_ms":0.6}"""
+                    // Without a match there is no list at all.
+                    else -> """{"generationtime_ms":0.3}"""
+                }
+                return okhttp3.mockwebserver.MockResponse().setBody(body)
+            }
+        }
         server.start()
-        val base = server.url("").toString().trimEnd('/')
+        base = server.url("").toString().trimEnd('/')
         Weather.places = base
         Weather.forecast = base
-        val n = Weather.read(Weather.fetch("Osaka", false))!!
-        assertEquals("Osaka -1 3 Snow false", "${n.city} ${n.degrees} ${n.high} ${n.words} ${n.day}")
+        return server
+    }
+
+    /** Lets threads that ask something finish. */
+    private fun until(what: String, done: () -> Boolean) {
+        for (i in 0 until 200) {
+            if (done()) return
+            Thread.sleep(20)
+            settle()
+        }
+        org.junit.Assert.fail("never happened: $what")
+    }
+
+    private fun day(hour: Int, minute: Int = 0) = java.time.LocalDateTime.of(2026, 12, 29, hour, minute)
+    private fun ms(t: java.time.LocalDateTime, offset: Int = 32400) = t.toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(offset)) * 1000
+
+    @Test fun readsWeather() {
+        val server = service { answer(day(14), 71, offset = 32400, degrees = -0.6) }
+        val spot = Weather.find("Osaka")!!
+        assertEquals("Osaka 34.69374 135.50218 Japan", "${spot.name} ${spot.lat} ${spot.lon} ${spot.region}")
+        assertNull(Weather.find("Nowhere at all"))
+        val n = Weather.read(Weather.ask(spot, false).put("city", spot.name).toString())!!.at(ms(day(14, 20)), ms(day(14, 10)))
+        assertEquals("Osaka -1 11 3 Snow true", "${n.city} ${n.degrees} ${n.high} ${n.low} ${n.words} ${n.day}")
+        assertEquals("-4 62 14 km/h", "${n.feels} ${n.humidity} ${n.wind}")
+        assertEquals(6, n.days.size)
         assertEquals("/v1/search?count=1&name=Osaka", server.takeRequest().path)
-        assertTrue(server.takeRequest().path!!.startsWith("/v1/forecast?latitude=34.69&longitude=135.5&"))
+        server.takeRequest()
+        val asked = server.takeRequest().requestUrl!!
+        assertEquals("34.69 135.50 auto 48 7", listOf("latitude", "longitude", "timezone", "forecast_hours", "forecast_days").joinToString(" ") { asked.queryParameter(it)!! })
         server.shutdown()
         assertNull(Weather.read("nonsense"))
+    }
+
+    /** If the service refused what is new in the question, the old question must still work. */
+    @Test fun weatherSurvivesARefusedQuestion() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(400).setBody("""{"error":true,"reason":"Cannot initialize"}"""))
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"utc_offset_seconds":32400,"current":{"temperature_2m":8.4,"weather_code":3,"is_day":1},"daily":{"time":["2026-12-29"],"weather_code":[3],"temperature_2m_max":[11.2],"temperature_2m_min":[2.6]}}"""))
+        server.start()
+        Weather.forecast = server.url("").toString().trimEnd('/')
+        val n = Weather.read(Weather.ask(Weather.Spot("Tokyo", 35.69, 139.69), false).put("city", "Tokyo").toString())!!.at(ms(day(14)), ms(day(14)))
+        assertEquals("8° Cloudy High 11°, low 3°", "${n.degrees}° ${n.words} ${n.line(app)}")
+        server.shutdown()
+    }
+
+    @Test fun plainAnswersAreEnoughAndBadOnesAreNotAskedForAgain() {
+        var body = """{"utc_offset_seconds":32400,"current":{"temperature_2m":8.4,"weather_code":3,"is_day":1},"daily":{"time":["${java.time.LocalDate.now()}"],"weather_code":[3],"temperature_2m_max":[11.2],"temperature_2m_min":[2.6]}}"""
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(r: okhttp3.mockwebserver.RecordedRequest) = okhttp3.mockwebserver.MockResponse().apply { if ("hourly" in r.path!!) setResponseCode(400) else setBody(body) }
+        }
+        server.start()
+        base = server.url("").toString().trimEnd('/')
+        weather("Tokyo", 1)
+        prefs().edit().putString("citySpot", """{"for":"Tokyo","name":"Tokyo","lat":35.69,"lon":139.69}""").putBoolean("weatherDue", true).commit()
+        relaunchCalm()
+        until("the plain weather") { Weather.now?.code == 3 && !Weather.busy }
+        assertEquals("8° Cloudy, Tokyo. High 11°, low 3°", said())
+        fun visit() { Weather.refresh(app); Thread.sleep(150); settle() }
+        repeat(3) { visit() }
+        assertEquals("refused once, answered once, and that's it", 2, server.requestCount)
+        tapWeather()
+        assertNull(find { it.javaClass.simpleName == "Hours" && it.isShown })
+        assertNotNull(find { it.javaClass.simpleName == "Week" && it.isShown })
+
+        body = """{"something":"else"}"""
+        prefs().edit().putBoolean("weatherDue", true).commit()
+        visit()
+        until("the bad news") { Weather.note != null && !Weather.busy }
+        assertEquals("what was known stays", 3, Weather.now!!.code)
+        assertNotNull(text("Couldn’t reach the weather service. Tap to try again."))
+        val asked = server.requestCount
+        assertEquals(4, asked)
+        repeat(3) { visit() }
+        assertEquals("a pause after a failure", asked, server.requestCount)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(61))
+        visit()
+        until("another try") { !Weather.busy }
+        assertEquals(asked + 2, server.requestCount)
+        press("Couldn’t reach the weather service. Tap to try again.")
+        until("a try for whoever looks") { !Weather.busy }
+        assertEquals(asked + 4, server.requestCount)
+        server.shutdown()
+    }
+
+    @Test fun weatherSaysWhatComesNext() {
+        fun line(now: java.time.LocalDateTime, answer: String, asked: java.time.LocalDateTime = now) = Weather.Report(org.json.JSONObject(answer).put("city", "Tokyo")).at(ms(now), ms(asked)).line(app)
+        val two = day(14, 20)
+        assertEquals("High 11°, low 3°", line(two, answer(two, offset = 32400)))
+        assertEquals("Rain from 5 PM", line(two, answer(two, wet = 3..5, offset = 32400)))
+        assertEquals("a storm is not called rain", "Storm from 5 PM", line(two, answer(two, wet = 3..5, kind = 95, offset = 32400)))
+        assertEquals("Snow soon", line(two, answer(two, wet = 0..2, kind = 73, offset = 32400)))
+        assertEquals("rain that is unlikely isn't announced", "High 11°, low 3°", line(two, answer(two, wet = 3..5, chance = 20, offset = 32400)))
+        assertEquals("nor is tomorrow's", "High 11°, low 3°", line(two, answer(two, wet = 20..25, offset = 32400)))
+        assertEquals("Dry from 5 PM", line(two, answer(two, 61, wet = 0..2, offset = 32400)))
+        assertEquals("unlikely rain is not called dry", "Dry from 5 PM", line(two, answer(two, 61, wet = 0..2, chance = 30, offset = 32400)))
+        assertEquals("Rain for the next 12 hours", line(two, answer(two, 61, wet = 0..30, offset = 32400)))
+        assertEquals("Tomorrow 12°, sunny", line(day(19), answer(day(19), offset = 32400)))
+        assertEquals("Rain from 1 AM", line(day(22), answer(day(22), wet = 3..5, offset = 32400)))
+        assertEquals("nothing new for a day", "Updated 14 h ago", line(day(23), answer(day(9), offset = 32400), day(9)))
+        shadowOf(app).let { android.provider.Settings.System.putString(app.contentResolver, "time_12_24", "24") }
+        assertEquals("Rain from 17:00", line(two, answer(two, wet = 3..5, offset = 32400)))
+    }
+
+    @Test fun weatherMovesOnWhileHomeStaysInFront() {
+        val server = service { answer(java.time.LocalDateTime.now()) }
+        prefs().edit().putString("citySpot", """{"for":"Tokyo","name":"Tokyo","lat":35.69,"lon":139.69}""").commit()
+        weather("Tokyo", 1)
+        relaunchCalm()
+        fun asked() = server.requestCount
+        assertEquals("new enough", 0, asked())
+        prefs().edit().putLong("weatherAt", System.currentTimeMillis() - 1_900_000).commit()
+        val later = shadowOf(Looper.getMainLooper())
+        later.idleFor(java.time.Duration.ofMinutes(11))
+        until("an answer") { !Weather.busy }
+        assertEquals("nobody touched it, but half an hour is over", 1, asked())
+        prefs().edit().putLong("weatherAt", System.currentTimeMillis() - 1_900_000).commit()
+        controller.pause().stop()
+        later.idleFor(java.time.Duration.ofMinutes(25))
+        assertEquals("out of sight it doesn't ask", 1, asked())
+        controller.restart().resume()
+        until("an answer when home is back") { asked() == 2 && !Weather.busy }
+        server.shutdown()
+    }
+
+    @Test fun oldWeatherGivesWayToTheForecast() {
+        val r = Weather.Report(org.json.JSONObject(answer(day(9), 1, wet = 5..6, offset = 32400, degrees = 3.0)).put("city", "Tokyo"))
+        val soon = r.at(ms(day(9, 40)), ms(day(9)))
+        assertEquals("3 1", "${soon.degrees} ${soon.code}")
+        val later = r.at(ms(day(14, 30)), ms(day(9)))
+        assertEquals("10 61 5", "${later.degrees} ${later.code} ${later.hours[0].time.hour - 9}")
+        assertNull("what was measured in the morning is no longer shown", later.feels)
+        val next = r.at(ms(day(9).plusDays(1)), ms(day(9)))
+        assertEquals("the day moves on with the clock", "12 3", "${next.high} ${next.low}")
+        // Nine in the morning in Tokyo is the evening before in New York.
+        val york = Weather.Report(org.json.JSONObject(answer(day(19).minusDays(1), offset = -18000)).put("city", "New York")).at(ms(day(9)), ms(day(9)))
+        assertEquals("28 19", "${york.time.dayOfMonth} ${york.time.hour}")
+    }
+
+    private fun line() = find { it is WeatherLine } as WeatherLine
+
+    /** What it says, which needs drawing. */
+    private fun said(v: View = line()): String {
+        v.draw(Canvas(Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)))
+        return v.contentDescription.toString()
+    }
+
+    private fun tapWeather() {
+        said() // which is also how it knows how far its words reach
+        val p = IntArray(2)
+        line().getLocationInWindow(p)
+        touch(p[0] + 200f, p[1] + line().height * 0.4f)
+    }
+
+    private fun setPlace(lat: Double, lon: Double, way: String = "network") {
+        val m = shadowOf(app.getSystemService(android.location.LocationManager::class.java))
+        m.setProviderEnabled(way, true)
+        m.setLastKnownLocation(way, android.location.Location(way).apply { latitude = lat; longitude = lon; accuracy = 2000f; time = System.currentTimeMillis(); elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
+    }
+
+    private fun prefs() = app.getSharedPreferences("launcher", 0)
+
+    @Test fun weatherFollowsThePhoneOnceAllowed() {
+        prefs().edit().remove("city").remove("weather").commit()
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
+        val server = service { answer(java.time.LocalDateTime.now(), 61, wet = 0..2, offset = 32400) }
+        fun asked(): String {
+            while (true) server.takeRequest(3, java.util.concurrent.TimeUnit.SECONDS)!!.requestUrl!!.let { u -> if (u.encodedPath == "/v1/forecast") return "${u.queryParameter("latitude")} ${u.queryParameter("longitude")}" }
+        }
+        relaunchCalm()
+        until("the first weather") { Weather.now != null && !Weather.busy }
+        assertEquals("34.69 135.50", asked())
+        assertTrue(said(), said().endsWith("Tokyo. Tap to use your location"))
+        shot("30-hint")
+
+        tapWeather()
+        assertNotNull("the forecast didn't open", find { it is Forecast })
+        assertNotNull(text("Tokyo"))
+        shot("30-forecast-first")
+        press("Use my location")
+        val request = shadowOf(home).lastRequestedPermission
+        assertEquals(listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), request.requestedPermissions.toList())
+        assertFalse("not before Android has said yes", Weather.following(app))
+
+        setPlace(35.44371, 139.63803)
+        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        home.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
+        until("the weather of here") { Weather.now?.here == true && !Weather.busy }
+        assertEquals("about a kilometre is all that is told", "35.44 139.64", asked())
+        assertFalse("a place can't be both", said().contains("Tokyo"))
+        shot("30-forecast-here")
+
+        // Within the half hour nothing is asked again, unless the phone went somewhere else.
+        val before = server.requestCount
+        Weather.refresh(app)
+        settle()
+        assertEquals(before, server.requestCount)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(6))
+        setPlace(35.4501, 139.6402)
+        Weather.refresh(app)
+        until("a look around") { !Weather.busy }
+        assertEquals("just around the corner", before, server.requestCount)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(6))
+        setPlace(35.0116, 135.7681)
+        Weather.refresh(app)
+        until("the weather of Kyoto") { !Weather.busy && server.requestCount > before }
+        assertEquals("35.01 135.77", asked())
+
+        press("Use my location")
+        until("back to the city") { Weather.now?.here == false && !Weather.busy }
+        assertEquals("34.69 135.50", asked())
+        assertFalse("the place is not forgotten", prefs().contains("hereSpot"))
+        server.shutdown()
+    }
+
+    @Test fun phoneIsAskedWhereItIs() {
+        val service = shadowOf(app.getSystemService(android.location.LocationManager::class.java))
+        for (p in listOf("network", "fused", "gps")) service.setProviderEnabled(p, false)
+        assertNull("there is nothing to ask", Where.now(app))
+        for (p in listOf("network", "fused", "gps")) service.setProviderEnabled(p, true)
+        var got: android.location.Location? = null
+        fun asked(p: String) = service.getLocationRequests(p).size
+        val asking = kotlin.concurrent.thread { got = Where.now(app) }
+        until("a question") { asked("network") == 1 && asked("fused") == 1 }
+        assertEquals("satellites cost too much for this", 0, asked("gps"))
+        service.simulateLocation(android.location.Location("fused").apply { latitude = 35.0116; longitude = 135.7681; accuracy = 2000f; elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
+        settle()
+        asking.join(3000)
+        assertEquals("35.0116 135.7681", "${got?.latitude} ${got?.longitude}")
+        assertEquals("nobody is asked any longer", 0, asked("network") + asked("fused"))
+    }
+
+    @Test fun placesGetTheirNames() {
+        val server = service { answer(java.time.LocalDateTime.now(), offset = 32400) }
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
+        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        setPlace(35.44371, 139.63803)
+        NamedPlaces.name = "Yokohama"
+        prefs().edit().putBoolean("here", true).commit()
+        relaunchCalm()
+        until("a name") { Weather.now?.city == "Yokohama" }
+        assertEquals("Your area", Weather.Report(org.json.JSONObject(answer(day(9), offset = 32400)).put("city", "").put("here", true)).at(ms(day(9)), ms(day(9))).city)
+        assertEquals("Last known area", Weather.Report(org.json.JSONObject(answer(day(9), offset = 32400)).put("city", "").put("here", false)).at(ms(day(9)), ms(day(9))).city)
+        assertTrue(said().startsWith("8° Partly cloudy, Yokohama."))
+        shot("30-here")
+        // Taken back in Android's settings: the last place stays, but no longer as where the phone is.
+        shadowOf(app).denyPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        Weather.refresh(app)
+        until("the weather without permission") { Weather.now?.here == false }
+        assertEquals("Yokohama", Weather.now!!.city)
+        assertEquals("Android no longer lets the launcher see where you are", Weather.note)
+        server.shutdown()
+    }
+
+    @Test fun locationSwitchedOffIsSaid() {
+        val server = service { answer(java.time.LocalDateTime.now()) }
+        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        shadowOf(app.getSystemService(android.location.LocationManager::class.java)).setLocationEnabled(false)
+        weather("Osaka", 1)
+        prefs().edit().putBoolean("here", true).putBoolean("weatherDue", true).commit()
+        relaunchCalm()
+        until("the weather of the city instead") { Weather.note != null && !Weather.busy }
+        assertEquals("Osaka", Weather.now!!.city)
+        tapWeather()
+        assertNotNull(text("The phone’s location is switched off"))
+        shot("30-forecast-off")
+        press("Switch the phone’s location on")
+        assertEquals(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS, shadowOf(home).nextStartedActivity.action)
+        val before = server.requestCount
+        repeat(2) { Weather.refresh(app); Thread.sleep(100); settle() }
+        assertEquals("nothing has changed yet", before, server.requestCount)
+        shadowOf(app.getSystemService(android.location.LocationManager::class.java)).setLocationEnabled(true)
+        setPlace(35.44371, 139.63803)
+        NamedPlaces.name = "Yokohama"
+        Weather.refresh(app)
+        until("the weather of here") { Weather.now?.city == "Yokohama" && !Weather.busy }
+        assertNull(Weather.note)
+        assertNull(described("Switch the phone’s location on") ?: text("Switch the phone’s location on"))
+        assertNotNull(text("Yokohama"))
+        assertTrue(Weather.now!!.here)
+        // Off again: the last place stays, but it isn't shown as where the phone is now.
+        shadowOf(app.getSystemService(android.location.LocationManager::class.java)).setLocationEnabled(false)
+        prefs().edit().putBoolean("weatherDue", true).commit()
+        Weather.refresh(app)
+        until("the weather of the last place") { Weather.now?.here == false && !Weather.busy }
+        assertEquals("Yokohama", Weather.now!!.city)
+        assertNotNull(text("The phone’s location is switched off"))
+        server.shutdown()
+    }
+
+    @Test fun citiesAreLookedUpBeforeTheyAreChosen() {
+        val server = service { answer(java.time.LocalDateTime.now()) }
+        weather("Osaka", 1)
+        relaunchCalm()
+        assertTrue(said().contains("Osaka. "))
+        tapWeather()
+        fun type(city: String) {
+            press("City")
+            val d = ShadowAlertDialog.getLatestAlertDialog()
+            (find(d.window!!.decorView) { it is EditText } as EditText).setText(city)
+            d.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            settle()
+        }
+        type("Nowhere at all")
+        until("the bad news") { org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "There’s no place called “Nowhere at all”" }
+        assertEquals("Osaka", Weather.city(app))
+        type("Paris, Texas")
+        until("the weather of Paris") { Weather.now?.city == "Paris" && !Weather.busy }
+        assertNotNull(text("Texas, United States"))
+        assertEquals("Paris, Texas", Weather.city(app))
+        shot("30-forecast-city")
+        // It is known now where that is, so only the weather is asked for from here on.
+        val before = server.requestCount
+        val was = Weather.fahrenheit(app)
+        press("Degrees")
+        until("the weather in other degrees") { !Weather.busy }
+        assertEquals(!was, Weather.fahrenheit(app))
+        assertEquals(before + 1, server.requestCount)
+        server.shutdown()
+    }
+
+    @Test fun sheetsArePulledDown() {
+        weather("Tokyo", 1, answer(java.time.LocalDateTime.now(), 1, wet = 2..4))
+        relaunchCalm()
+        tapWeather()
+        fun sheet() = find { it is Sheet } as Sheet?
+        fun on(name: String) = text(name)!!.let { v -> IntArray(2).also(v::getLocationInWindow).let { 200f to it[1] + v.height / 2f } }
+        val panel = (sheet()!!.getChildAt(0) as ViewGroup)
+        val (x, y) = on("Next 24 hours")
+        // A little is not enough, and it comes back up.
+        drag(x to y, x to y + 120f, before = { assertTrue("it doesn't follow the finger", panel.translationY > 40) })
+        assertNotNull(sheet())
+        assertEquals(0f, panel.translationY)
+        // Sideways it's the hours that move.
+        val strip = find { it is android.widget.HorizontalScrollView && it.isShown }!!
+        drag(900f to y + 200, 200f to y + 220)
+        assertTrue(strip.scrollX > 0)
+        assertEquals(0f, panel.translationY)
+        // Scrolled down, pulling scrolls back up instead.
+        val body = panel.getChildAt(2)
+        drag(x to y + 700, x to y - 100)
+        val low = body.scrollY
+        assertTrue(low > 0)
+        drag(x to 1300f, x to 1400f)
+        assertTrue(body.scrollY < low)
+        assertNotNull(sheet())
+        // By its top it can always be pulled.
+        body.scrollTo(0, 400)
+        val top = on("Tokyo")
+        drag(top, top.first to top.second + 1200)
+        assertNull("still there", sheet())
+        tapWeather()
+        assertNotNull(sheet())
+        drag(on("Next 24 hours"), x to window.height - 50f)
+        assertNull(sheet())
+        // Tapping beside it still closes it.
+        tapWeather()
+        touch(window.width / 2f, 60f)
+        assertNull(sheet())
+    }
+
+    @Test fun clockAndWeatherAreTappedApart() {
+        weather("Tokyo", 1)
+        relaunchCalm()
+        val clock = find { it is HeroClock }!!
+        var taps = 0
+        clock.setOnClickListener { taps++ }
+        val (x, y) = centre(clock)
+        touch(x, y)
+        assertNull(find { it is Forecast })
+        assertEquals(1, taps)
+        val p = IntArray(2)
+        line().getLocationInWindow(p)
+        // Beside the words it is still the clock.
+        touch(window.width * 0.95f, p[1] + line().height * 0.4f)
+        assertNull(find { it is Forecast })
+        assertEquals(2, taps)
+        tapWeather()
+        assertNotNull(find { it is Forecast })
     }
 
     @Test fun swipeDownSearches() {

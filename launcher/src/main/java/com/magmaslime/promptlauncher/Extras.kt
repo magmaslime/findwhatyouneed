@@ -78,7 +78,7 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
         line(if (allowed) lines.getOrNull(0) ?: if (Agenda.loaded) "Nothing planned for the next week" else "" else "Tap to show your calendar", 0.5f, 16f, p.text)
         line(lines.getOrNull(1) ?: if (allowed) "" else "Your next events appear here", 0.65f, 14f, p.faint, Face.regular)
         val n = Weather.now
-        line(if (n == null) "" else "${n.degrees}° ${n.words} in ${n.city}, high of ${n.high}°", 0.86f, 14f, p.faint)
+        line(if (n == null) "" else "${n.degrees}° ${n.words}. ${n.rain(context) ?: "High of ${n.high}°"}", 0.86f, 14f, p.faint)
         contentDescription = "Brief"
     }
 }
