@@ -1,11 +1,11 @@
 package com.magmaslime.promptlauncher
 
+import java.time.LocalDateTime
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.LocalDateTime
 
 class FocusTest {
     private fun at(s: String) = LocalDateTime.parse(s) // 2026-12-21 is a Monday

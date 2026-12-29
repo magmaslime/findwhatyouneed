@@ -1,11 +1,11 @@
 package com.magmaslime.promptlauncher
 
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.ZoneId
-import java.time.ZonedDateTime
 
 class SearchTest {
     private val apps = listOf(

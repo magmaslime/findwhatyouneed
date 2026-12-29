@@ -4,12 +4,13 @@ import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.drawable.Drawable
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 
 /** Icons from an installed icon pack, in the format nearly all packs use: appfilter.xml. */
-class IconPack private constructor(private val pkg: String, private val res: android.content.res.Resources, private val names: Map<String, String>) {
+class IconPack private constructor(private val pkg: String, private val res: Resources, private val names: Map<String, String>) {
     @SuppressLint("DiscouragedApi")
     fun icon(c: ComponentName): Drawable? = try {
         names[c.flattenToString()]?.let { res.getIdentifier(it, "drawable", pkg) }?.takeIf { it != 0 }?.let { res.getDrawable(it, null) }

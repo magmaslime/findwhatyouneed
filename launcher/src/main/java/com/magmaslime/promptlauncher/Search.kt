@@ -1,5 +1,7 @@
 package com.magmaslime.promptlauncher
 
+import java.math.BigDecimal
+import java.math.MathContext
 import java.text.Normalizer
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -157,7 +159,7 @@ object Search {
             to.sign == "°F" -> v * 9 / 5 + 32
             else -> (v - 32) * 5 / 9
         }
-        fun show(d: Double, m: Measure) = java.math.BigDecimal(d).round(java.math.MathContext(if (kotlin.math.abs(d) < 1000) 4 else 7)).stripTrailingZeros().toPlainString() + (if (m.kind == 't') "" else " ") + m.sign
+        fun show(d: Double, m: Measure) = BigDecimal(d).round(MathContext(if (kotlin.math.abs(d) < 1000) 4 else 7)).stripTrailingZeros().toPlainString() + (if (m.kind == 't') "" else " ") + m.sign
         return Answer(show(r, to), "${show(v, from)} is")
     }
 

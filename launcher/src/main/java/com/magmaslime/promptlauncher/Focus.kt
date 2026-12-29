@@ -1,8 +1,8 @@
 package com.magmaslime.promptlauncher
 
+import java.time.LocalDateTime
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.LocalDateTime
 
 /** Other home screens for other parts of the day. Each is a whole layout of its own; the everyday one has the id "". */
 object Focus {

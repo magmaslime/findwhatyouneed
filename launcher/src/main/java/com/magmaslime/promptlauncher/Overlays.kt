@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -97,14 +99,14 @@ class PopMenu(
             card.addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(18), 0, dp(16), 0)
-                val ripple = android.util.TypedValue()
+                val ripple = TypedValue()
                 context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
                 setBackgroundResource(ripple.resourceId)
                 addView(TextView(context).apply {
                     text = c.text
                     textSize = 16f
                     maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    ellipsize = TextUtils.TruncateAt.END
                     setTextColor(colour)
                 }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                 addView(ImageView(context).apply { setImageResource(c.icon); setColorFilter(colour) }, LinearLayout.LayoutParams(dp(20), dp(20)))

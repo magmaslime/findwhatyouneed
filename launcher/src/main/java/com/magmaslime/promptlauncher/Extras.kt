@@ -3,11 +3,12 @@ package com.magmaslime.promptlauncher
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
-import android.graphics.BitmapFactory
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RadialGradient
@@ -22,6 +23,7 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import java.time.LocalDateTime
 import java.util.Calendar
 import java.util.concurrent.Executors
 import kotlin.math.PI
@@ -46,7 +48,7 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
         Agenda.refresh(context)
         val p = Palette.of(context)
         val allowed = Agenda.allowed(context)
-        val now = java.time.LocalDateTime.now()
+        val now = LocalDateTime.now()
         val lines = Agenda.coming(Agenda.events, now).take(2).map { (d, e) -> "${e.title}, ${Agenda.time(context, d, e, now)}" }
         val w = width.toFloat()
         val h = height.toFloat()
@@ -188,7 +190,7 @@ class BreatheTile(context: Context) : Tile(context, 3_600_000) {
 class CountdownTile(context: Context, private val title: String?, private val date: String?) : Tile(context, 60_000) {
     override fun onDraw(canvas: Canvas) {
         val s = width.toFloat()
-        paint.shader = android.graphics.LinearGradient(0f, 0f, s * 0.6f, height.toFloat(), intArrayOf(0xFF4B3FE0.toInt(), 0xFFB04BD8.toInt(), 0xFFFF7E6B.toInt()), null, Shader.TileMode.CLAMP)
+        paint.shader = LinearGradient(0f, 0f, s * 0.6f, height.toFloat(), intArrayOf(0xFF4B3FE0.toInt(), 0xFFB04BD8.toInt(), 0xFFFF7E6B.toInt()), null, Shader.TileMode.CLAMP)
         card(canvas, Color.WHITE)
         // A sun going down in the corner.
         inside(canvas) {
@@ -321,7 +323,7 @@ class ControlsBar(context: Context, private val onPress: (String) -> Unit) : Vie
         val p = Palette.of(context)
         val corner = context.corner(h)
         paint.color = p.card
-        paint.shader = android.graphics.LinearGradient(0f, y - h / 2, 0f, y + h / 2, p.card, p.low, Shader.TileMode.CLAMP)
+        paint.shader = LinearGradient(0f, y - h / 2, 0f, y + h / 2, p.card, p.low, Shader.TileMode.CLAMP)
         canvas.drawRoundRect(0f, y - h / 2, width.toFloat(), y + h / 2, corner, corner, paint)
         paint.shader = null
         canvas.rim(0f, y - h / 2, width.toFloat(), y + h / 2, corner, unit)

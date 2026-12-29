@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -65,7 +66,7 @@ object Agenda {
     private fun watch(app: Context) {
         if (watching === app) return
         try {
-            app.contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, object : android.database.ContentObserver(null) {
+            app.contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, object : ContentObserver(null) {
                 override fun onChange(self: Boolean) { changed = true }
             })
             watching = app

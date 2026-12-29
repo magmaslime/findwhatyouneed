@@ -1,10 +1,10 @@
 package com.magmaslime.promptlauncher
 
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.random.Random
 
 class EditTest {
     private fun app(id: String, x: Int, y: Int) = Item("app", x, y, 1, 1, app = id)

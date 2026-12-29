@@ -2,14 +2,18 @@ package com.magmaslime.promptlauncher
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.BaseAdapter
@@ -123,7 +127,7 @@ class Rows(context: Context) : LinearLayout(context) {
             }, LayoutParams(0, WRAP_CONTENT, 1f).also { it.marginEnd = dp(10) })
             end.forEach { addView(it) }
             if (action != null) {
-                val ripple = android.util.TypedValue()
+                val ripple = TypedValue()
                 context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
                 setBackgroundResource(ripple.resourceId)
                 setOnClickListener { action() }
@@ -155,7 +159,7 @@ class Rows(context: Context) : LinearLayout(context) {
 @SuppressLint("ViewConstructor")
 class TickList(
     context: Context, private val sections: List<Pair<String, List<App>>>, ticked: Set<String>,
-    private val icon: (App) -> android.graphics.Bitmap, private val note: (App) -> String?, private val onChange: (Set<String>) -> Unit,
+    private val icon: (App) -> Bitmap, private val note: (App) -> String?, private val onChange: (Set<String>) -> Unit,
 ) : ListView(context) {
     var ticked = ticked
         private set
@@ -175,7 +179,7 @@ class TickList(
             override fun getViewTypeCount() = 2
             override fun getItemViewType(i: Int) = if (lines[i] is App) 1 else 0
             override fun isEnabled(i: Int) = lines[i] is App
-            override fun getView(i: Int, old: View?, parent: android.view.ViewGroup): View {
+            override fun getView(i: Int, old: View?, parent: ViewGroup): View {
                 val line = lines[i]
                 if (line !is App) return (old as? TextView ?: TextView(context).apply {
                     textSize = 13f
@@ -212,7 +216,7 @@ class TickList(
                 name.textSize = 16.5f
                 name.setTextColor(Color.WHITE)
                 name.maxLines = 1
-                name.ellipsize = android.text.TextUtils.TruncateAt.END
+                name.ellipsize = TextUtils.TruncateAt.END
                 sub.textSize = 13f
                 sub.setTextColor(0x99FFFFFF.toInt())
                 addView(name)

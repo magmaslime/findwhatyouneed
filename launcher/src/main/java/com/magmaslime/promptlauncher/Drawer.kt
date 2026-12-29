@@ -13,6 +13,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -600,7 +601,7 @@ class Drawer(context: Context, list: List<App>, height: Int, private val host: H
         contentDescription = h.title
         setPadding(dp(12), dp(8), dp(6), dp(8))
         minimumHeight = dp(56)
-        val ripple = android.util.TypedValue()
+        val ripple = TypedValue()
         context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
         setBackgroundResource(ripple.resourceId)
         addView(ImageView(context).apply {

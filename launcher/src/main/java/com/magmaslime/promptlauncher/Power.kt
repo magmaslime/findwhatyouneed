@@ -5,6 +5,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.os.health.SystemHealthManager
 import android.os.health.UidHealthStats
+import java.util.Locale
 
 /** What this launcher itself has used, from Android's own battery records. Other apps' numbers are not visible to it. */
 class Power(val cpu: Long, val over: Long, val bytes: Long, val awake: Long, val sinceCharge: Boolean) {
@@ -14,7 +15,7 @@ class Power(val cpu: Long, val over: Long, val bytes: Long, val awake: Long, val
     fun lines(): List<Pair<String, String>> = listOfNotNull(
         "Processor time" to length(cpu),
         "Measured over" to length(over) + if (sinceCharge) " on battery" else " since it started",
-        "Busy" to String.format(java.util.Locale.US, if (share < 1) "%.2f%%" else "%.1f%%", share) + " of the time",
+        "Busy" to String.format(Locale.US, if (share < 1) "%.2f%%" else "%.1f%%", share) + " of the time",
         if (sinceCharge) "Keeping the phone awake" to length(awake) else null,
         if (sinceCharge) "Internet" to "${bytes / 1024} KB" else null,
     )
@@ -35,7 +36,7 @@ class Power(val cpu: Long, val over: Long, val bytes: Long, val awake: Long, val
         }
 
         fun length(ms: Long): String = when {
-            ms < 60_000 -> String.format(java.util.Locale.US, "%.1f s", ms / 1000.0)
+            ms < 60_000 -> String.format(Locale.US, "%.1f s", ms / 1000.0)
             ms < 3_600_000 -> "${ms / 60_000} min ${ms / 1000 % 60} s"
             else -> "${ms / 3_600_000} h ${ms / 60_000 % 60} min"
         }

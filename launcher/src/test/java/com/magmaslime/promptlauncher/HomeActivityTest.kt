@@ -1,31 +1,88 @@
 package com.magmaslime.promptlauncher
 
+import android.Manifest
+import android.app.Activity
 import android.app.AlertDialog
+import android.app.AppOpsManager
 import android.app.Application
+import android.app.WallpaperManager
+import android.app.admin.DevicePolicyManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.HardwareRenderer
+import android.graphics.Insets
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RenderNode
+import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.location.Address
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
+import android.media.ImageReader
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
+import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -45,7 +102,10 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowAlertDialog
-import java.io.File
+import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowToast
+import org.xmlpull.v1.XmlPullParserFactory
 
 /** Stand-in for an installed app. */
 @Implements(LauncherActivityInfo::class)
@@ -54,28 +114,28 @@ class FakeInfo {
 
     @Implementation fun getComponentName() = ComponentName(if ('.' in name) name else "app.${name.lowercase()}", "app.Main")
     @Implementation fun getLabel(): CharSequence = name
-    @Implementation fun getBadgedIcon(density: Int): android.graphics.drawable.Drawable {
+    @Implementation fun getBadgedIcon(density: Int): Drawable {
         val hue = (name.hashCode() and 0xffff) % 360f
         val dot = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
         return AdaptiveIconDrawable(
             ColorDrawable(Color.HSVToColor(floatArrayOf(hue, 0.7f, 0.8f))),
-            android.graphics.drawable.InsetDrawable(dot, 0.36f),
+            InsetDrawable(dot, 0.36f),
         )
     }
 }
 
 /** Knows one place by name, wherever that is. */
-@org.robolectric.annotation.Implements(android.location.Geocoder::class)
+@Implements(Geocoder::class)
 class NamedPlaces {
-    @org.robolectric.annotation.Implementation
-    protected fun getFromLocation(lat: Double, lon: Double, most: Int): List<android.location.Address> =
-        name?.let { listOf(android.location.Address(java.util.Locale.ENGLISH).apply { locality = it; adminArea = "Kanagawa" }) }.orEmpty()
+    @Implementation
+    protected fun getFromLocation(lat: Double, lon: Double, most: Int): List<Address> =
+        name?.let { listOf(Address(Locale.ENGLISH).apply { locality = it; adminArea = "Kanagawa" }) }.orEmpty()
 
     companion object {
         var name: String? = null
 
         @JvmStatic
-        @org.robolectric.annotation.Implementation
+        @Implementation
         protected fun isPresent() = name != null
     }
 }
@@ -135,16 +195,16 @@ class HomeActivityTest {
         settle()
     }
 
-    private val zone = java.util.TimeZone.getDefault()
+    private val zone = TimeZone.getDefault()
 
     @After fun stop() {
         for (i in 0 until 100) if (Weather.busy) { Thread.sleep(10); settle() }
-        java.util.TimeZone.setDefault(zone)
+        TimeZone.setDefault(zone)
         NamedPlaces.name = null
         controller.destroy()
     }
 
-    private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+    private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
 
     private val window: View get() = home.window.decorView
 
@@ -163,15 +223,15 @@ class HomeActivityTest {
     private fun withShadows(): Bitmap? = try {
         val w = window.width
         val h = window.height
-        val node = android.graphics.RenderNode("shot").apply { setPosition(0, 0, w, h) }
+        val node = RenderNode("shot").apply { setPosition(0, 0, w, h) }
         val c = node.beginRecording()
         c.drawColor(backdrop ?: if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFBFBFBF.toInt())
         c.enableZ()
         window.draw(c)
         c.disableZ()
         node.endRecording()
-        val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 1)
-        val r = android.graphics.HardwareRenderer()
+        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 1)
+        val r = HardwareRenderer()
         r.setSurface(reader.surface)
         r.setLightSourceGeometry(w / 2f, 0f, 1800f, 2400f)
         r.setLightSourceAlpha(0.039f, 0.19f)
@@ -196,10 +256,10 @@ class HomeActivityTest {
             e.recycle()
         }
         send(MotionEvent.ACTION_DOWN, x1, y1)
-        if (hold > 0) shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(hold))
+        if (hold > 0) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(hold))
         if (x1 != x2 || y1 != y2) for (i in 1..8) {
             send(MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * i / 8, y1 + (y2 - y1) * i / 8)
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(10))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
         }
         send(MotionEvent.ACTION_UP, x2, y2)
         settle()
@@ -231,7 +291,7 @@ class HomeActivityTest {
     private fun press(name: String) {
         val v = described(name) ?: text(name)
         assertNotNull("nothing called $name", v)
-        v!!.requestRectangleOnScreen(android.graphics.Rect(0, 0, v.width, v.height), true)
+        v!!.requestRectangleOnScreen(Rect(0, 0, v.width, v.height), true)
         val (x, y) = centre(v)
         touch(x, y)
         settle()
@@ -255,7 +315,7 @@ class HomeActivityTest {
     /** Puts a finger on one thing, optionally waits, then goes through [stops] and lets go. */
     private fun drag(from: Pair<Float, Float>, vararg stops: Pair<Float, Float>, hold: Long = 0, rest: Long = 40, before: () -> Unit = {}) {
         val t = SystemClock.uptimeMillis()
-        fun wait(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+        fun wait(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
         fun send(a: Int, p: Pair<Float, Float>) = window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, p.first, p.second, 0))
         send(MotionEvent.ACTION_DOWN, from)
         wait(maxOf(hold, 150))
@@ -323,7 +383,7 @@ class HomeActivityTest {
         assertNull(find { it is EditText })
     }
 
-    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
     private fun up() = touch(window.width / 2f, window.height * 0.7f, window.width / 2f, window.height * 0.3f)
     private fun down() = touch(window.width / 2f, window.height * 0.3f, window.width / 2f, window.height * 0.7f)
     private fun back() {
@@ -348,11 +408,11 @@ class HomeActivityTest {
     /** Tells the launcher that a keyboard this high came up; 0 for gone. */
     private fun keyboard(high: Int) {
         val unit = home.resources.displayMetrics.density
-        val bar = android.graphics.Insets.of(0, 0, 0, (24 * unit).toInt())
+        val bar = Insets.of(0, 0, 0, (24 * unit).toInt())
         root.dispatchApplyWindowInsets(
             WindowInsets.Builder()
                 .setInsets(WindowInsets.Type.navigationBars(), bar).setInsetsIgnoringVisibility(WindowInsets.Type.navigationBars(), bar)
-                .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.of(0, 0, 0, (high * unit).toInt())).setVisible(WindowInsets.Type.ime(), high > 0)
+                .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, (high * unit).toInt())).setVisible(WindowInsets.Type.ime(), high > 0)
                 .build(),
         )
         settle()
@@ -448,7 +508,7 @@ class HomeActivityTest {
         keyboard(300)
         assertTrue("took a dialog's keyboard away", shadowOf(keys).isSoftInputVisible)
         val softInput = home.packageManager.getActivityInfo(home.componentName, 0).softInputMode
-        assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN, softInput and android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE)
+        assertEquals(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN, softInput and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE)
     }
 
     @Test fun theKeyboardSlidesOverTheApps() {
@@ -745,7 +805,7 @@ class HomeActivityTest {
         assertEquals(11, inside().size)
 
         // The minus takes an app out; the plus puts one in.
-        val f = find(grid()) { it.contentDescription == "Camera" }!!.parent as android.widget.FrameLayout
+        val f = find(grid()) { it.contentDescription == "Camera" }!!.parent as FrameLayout
         val (bx, by) = f.badgeCentre()!!
         touch(bx, by)
         assertTrue("app.camera" !in inside())
@@ -812,14 +872,14 @@ class HomeActivityTest {
         val b = Bitmap.createBitmap(900, 2400, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
         c.drawColor(0xFFBFBFBF.toInt())
-        val black = android.graphics.Paint().apply { color = Color.BLACK }
+        val black = Paint().apply { color = Color.BLACK }
         for ((x, y) in listOf(180f to 1250f, 700f to 1200f, 440f to 1600f, 150f to 1950f, 740f to 2050f)) {
             c.drawCircle(x, y, 90f, black)
             c.drawRect(x - 70, y, x + 70, y + 220, black)
         }
-        val real = System.getenv("LAYOUT")?.let { File(it, "wall.png") }?.takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+        val real = System.getenv("LAYOUT")?.let { File(it, "wall.png") }?.takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
         for ((name, picture) in listOfNotNull("made" to b, real?.let { "real" to it })) {
-            org.robolectric.shadows.ShadowToast.reset()
+            ShadowToast.reset()
             val dialog = home.fit(picture)
             settle()
             val gap = home.gap()
@@ -836,10 +896,10 @@ class HomeActivityTest {
             assertTrue("fills it one way", box.width() > gap.width() * 0.93 || box.height() > gap.height() * 0.93)
             val button = find(decor) { it is TextView && it.text == "Set Wallpaper" }!!
             button.performClick()
-            repeat(100) { if (org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == null) { Thread.sleep(50); settle() } }
-            assertEquals("Wallpaper set", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
-            val file = android.app.WallpaperManager.getInstance(app).getWallpaperFile(android.app.WallpaperManager.FLAG_SYSTEM)!!
-            val set = android.graphics.BitmapFactory.decodeFileDescriptor(file.fileDescriptor)
+            repeat(100) { if (ShadowToast.getTextOfLatestToast() == null) { Thread.sleep(50); settle() } }
+            assertEquals("Wallpaper set", ShadowToast.getTextOfLatestToast())
+            val file = WallpaperManager.getInstance(app).getWallpaperFile(WallpaperManager.FLAG_SYSTEM)!!
+            val set = BitmapFactory.decodeFileDescriptor(file.fileDescriptor)
             assertEquals(window.width to window.height, set.width to set.height)
         }
         // No plain background: covers the screen instead.
@@ -897,14 +957,14 @@ class HomeActivityTest {
         controller.destroy()
         launch()
         val file = File.createTempFile("backup", ".json")
-        val uri = android.net.Uri.fromFile(file)
+        val uri = Uri.fromFile(file)
         shadowOf(app.contentResolver).registerOutputStreamSupplier(uri) { file.outputStream() }
         shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { file.inputStream() }
         fun answer(row: String) {
             more("Settings")
             tap(row)
             val asked = shadowOf(home).nextStartedActivityForResult
-            shadowOf(home).receiveResult(asked.intent, android.app.Activity.RESULT_OK, Intent().setData(uri))
+            shadowOf(home).receiveResult(asked.intent, Activity.RESULT_OK, Intent().setData(uri))
             repeat(20) { Thread.sleep(20); settle() }
         }
         answer("Back up")
@@ -942,11 +1002,11 @@ class HomeActivityTest {
         relaunchCalm()
         more("Settings")
         // The meter asks for every frame, so frames must take time here as they do on a phone.
-        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
-        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         tap("Smoothness check")
         val meter = find { it is Meter } as Meter
-        fun run(ms: Int, step: Long) = repeat(ms / step.toInt()) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(step)) }
+        fun run(ms: Int, step: Long) = repeat(ms / step.toInt()) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(step)) }
         run(8000, 16)
         // Frames came every 16 ms, and it has to say so.
         assertTrue("${meter.report?.fps}", meter.report!!.fps in 58..64)
@@ -958,32 +1018,32 @@ class HomeActivityTest {
     }
 
     /** Answers like the phone's calendar storage. */
-    class FakeCalendar : android.content.ContentProvider() {
+    class FakeCalendar : ContentProvider() {
         override fun onCreate() = true
-        override fun query(u: android.net.Uri, what: Array<String>?, s: String?, a: Array<String>?, o: String?): android.database.Cursor {
-            val c = android.database.MatrixCursor(what)
-            val zone = java.time.ZoneId.systemDefault()
-            val today = java.time.LocalDate.now()
+        override fun query(u: Uri, what: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor {
+            val c = MatrixCursor(what)
+            val zone = ZoneId.systemDefault()
+            val today = LocalDate.now()
             fun add(title: String, place: String?, day: Long, from: Int, to: Int, colour: Int) {
                 fun ms(h: Int) = today.plusDays(day).atTime(h, 30).atZone(zone).toInstant().toEpochMilli()
                 c.addRow(arrayOf(title, place, ms(from), ms(to), 0, colour))
             }
-            val utc = today.plusDays(2).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+            val utc = today.plusDays(2).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
             add("Design review with everybody", "Shibuya", 0, 22, 23, 0x0A84FF)
             add("Dentist", null, 1, 10, 11, 0x30D158)
             add("Gym", "Ebisu", 1, 18, 19, 0xFF9F0A)
             c.addRow(arrayOf("Christmas", null, utc, utc + 86_400_000, 1, 0xFF453A))
             return c
         }
-        override fun getType(u: android.net.Uri) = null
-        override fun insert(u: android.net.Uri, v: android.content.ContentValues?) = null
-        override fun delete(u: android.net.Uri, s: String?, a: Array<String>?) = 0
-        override fun update(u: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
+        override fun getType(u: Uri) = null
+        override fun insert(u: Uri, v: ContentValues?) = null
+        override fun delete(u: Uri, s: String?, a: Array<String>?) = 0
+        override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0
     }
 
     private fun calendarScreens(name: String) {
-        shadowOf(app).grantPermissions(android.Manifest.permission.READ_CALENDAR)
-        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("com.android.calendar", FakeCalendar())
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALENDAR)
+        ShadowContentResolver.registerProviderInternal("com.android.calendar", FakeCalendar())
         weather("Tokyo", 1)
         val first = Layout(Theme(iconShape = "rounded", labels = false, text = "#FFFFFF"), listOf(Page(4, 6, listOf(Item("weather", 0, 0, 2, 2), Item("calendar", 2, 0, 2, 2), Item("calendar", 0, 2, 4, 4))), Page(4, 6, listOf(Item("calendar", 0, 0, 4, 2), Item("screentime", 0, 2, 2, 2), Item("countdown", 2, 2, 2, 2), Item("controls", 0, 4, 4, 1)))), listOf("app.phone"), emptyMap())
         store().save(first, null)
@@ -1044,20 +1104,20 @@ class HomeActivityTest {
     }
 
     /** One person, found by any part of the name. */
-    class FakeContacts : android.content.ContentProvider() {
+    class FakeContacts : ContentProvider() {
         override fun onCreate() = true
-        override fun query(u: android.net.Uri, what: Array<String>?, s: String?, a: Array<String>?, o: String?) = android.database.MatrixCursor(what).also {
+        override fun query(u: Uri, what: Array<String>?, s: String?, a: Array<String>?, o: String?) = MatrixCursor(what).also {
             if ("mum tanaka".contains(u.lastPathSegment!!.lowercase())) it.addRow(arrayOf(7L, "Mum Tanaka", "+81 90 0000 0000", null))
         }
-        override fun getType(u: android.net.Uri): String? = null
-        override fun insert(u: android.net.Uri, v: android.content.ContentValues?): android.net.Uri? = null
-        override fun delete(u: android.net.Uri, s: String?, a: Array<String>?) = 0
-        override fun update(u: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
+        override fun getType(u: Uri): String? = null
+        override fun insert(u: Uri, v: ContentValues?): Uri? = null
+        override fun delete(u: Uri, s: String?, a: Array<String>?) = 0
+        override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0
     }
 
     @Test fun searchFindsPeopleSettingsAndLearns() {
-        shadowOf(app).grantPermissions(android.Manifest.permission.READ_CONTACTS)
-        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("com.android.contacts", FakeContacts())
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
+        ShadowContentResolver.registerProviderInternal("com.android.contacts", FakeContacts())
         touch(window.width / 2f, window.height * 0.3f, window.width / 2f, window.height * 0.7f)
         shot("2-suggestions")
         val field = find { it is EditText } as EditText
@@ -1079,7 +1139,7 @@ class HomeActivityTest {
         shot("2-units")
         type("c")
         shot("2-many")
-        val row = find { it.contentDescription == "Clock" && it.parent.parent is android.widget.LinearLayout }!!
+        val row = find { it.contentDescription == "Clock" && it.parent.parent is LinearLayout }!!
         val (x, y) = centre(row)
         touch(x, y)
         assertEquals("app.clock", store().picks["c"])
@@ -1095,11 +1155,11 @@ class HomeActivityTest {
 
     @Test fun fastScreenOnlyAroundTouches() {
         relaunchCalm()
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(10))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
         assertEquals("the fast screen was not let go", 0f, home.window.attributes.preferredRefreshRate, 0f)
         touch(window.width * 0.5f, window.height * 0.5f, window.width * 0.45f, window.height * 0.5f)
         assertTrue("a touch did not ask for the fast screen", home.window.attributes.preferredRefreshRate > 0f)
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(10))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
         assertEquals(0f, home.window.attributes.preferredRefreshRate, 0f)
     }
 
@@ -1118,18 +1178,18 @@ class HomeActivityTest {
         assertEquals("android.service.wallpaper.CHANGE_LIVE_WALLPAPER", sent!!.action)
         @Suppress("DEPRECATION")
         assertEquals(ComponentName(app, Live::class.java), sent!!.getParcelableExtra("android.service.wallpaper.extra.LIVE_WALLPAPER_COMPONENT"))
-        val kept = android.graphics.BitmapFactory.decodeFile(Live.file(app).path)
+        val kept = BitmapFactory.decodeFile(Live.file(app).path)
         assertEquals(window.width, kept.width)
         assertEquals(3, Cats(kept, Fit.find(kept).color).cats.size)
     }
 
     @Test @Config(qualifiers = "+night") fun textTurnsDarkOnAWhiteLiveWallpaper() {
-        val white = Bitmap.createBitmap(1080, 2340, Bitmap.Config.ARGB_8888).also { Canvas(it).apply { drawColor(Color.WHITE); drawRect(300f, 900f, 700f, 1500f, android.graphics.Paint()) } }
+        val white = Bitmap.createBitmap(1080, 2340, Bitmap.Config.ARGB_8888).also { Canvas(it).apply { drawColor(Color.WHITE); drawRect(300f, 900f, 700f, 1500f, Paint()) } }
         Live.use(app, white)
         assertEquals(Color.WHITE, Live.back(app))
         val name = ComponentName(app, Live::class.java)
         shadowOf(app).grantPermissions("android.permission.SET_WALLPAPER_COMPONENT")
-        val manager = app.getSystemService(android.app.WallpaperManager::class.java)
+        val manager = app.getSystemService(WallpaperManager::class.java)
         manager.javaClass.getMethod("setWallpaperComponent", ComponentName::class.java).invoke(manager, name)
         assertTrue("not seen as on", Live.on(app))
         for (ink in listOf("auto", "#FFFFFF")) {
@@ -1146,7 +1206,7 @@ class HomeActivityTest {
 
     /** PayPay wouldn't run while this app had an accessibility service. */
     @Test fun noAccessibilityService() {
-        val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_SERVICES or android.content.pm.PackageManager.GET_PERMISSIONS)
+        val info = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_SERVICES or PackageManager.GET_PERMISSIONS)
         assertTrue(info.services!!.none { it.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE" })
         assertFalse("android.permission.SYSTEM_ALERT_WINDOW" in info.requestedPermissions!!)
     }
@@ -1157,9 +1217,9 @@ class HomeActivityTest {
         fun send(a: Int) = window.dispatchTouchEvent(MotionEvent.obtain(SystemClock.uptimeMillis(), SystemClock.uptimeMillis(), a, x, y, 0))
         repeat(2) {
             send(MotionEvent.ACTION_DOWN)
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(30))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(30))
             send(MotionEvent.ACTION_UP)
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(70))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(70))
         }
         settle()
     }
@@ -1178,7 +1238,7 @@ class HomeActivityTest {
     }
 
     @Test fun doubleTapLocksAtOnce() {
-        val manager = app.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+        val manager = app.getSystemService(DevicePolicyManager::class.java)
         val admin = ComponentName(app, LockAdmin::class.java)
         lockScreen()
         pressInDialog(AlertDialog.BUTTON_NEUTRAL)
@@ -1195,11 +1255,11 @@ class HomeActivityTest {
     }
 
     @Test fun doubleTapGoesBlackAndPutsTheTimeoutBack() {
-        val key = android.provider.Settings.System.SCREEN_OFF_TIMEOUT
-        fun timeout() = android.provider.Settings.System.getInt(app.contentResolver, key)
-        fun allowed(yes: Boolean) = shadowOf(app.getSystemService(android.app.AppOpsManager::class.java))
-            .setMode("android:write_settings", Process.myUid(), app.packageName, if (yes) android.app.AppOpsManager.MODE_ALLOWED else android.app.AppOpsManager.MODE_ERRORED)
-        android.provider.Settings.System.putInt(app.contentResolver, key, 120_000)
+        val key = Settings.System.SCREEN_OFF_TIMEOUT
+        fun timeout() = Settings.System.getInt(app.contentResolver, key)
+        fun allowed(yes: Boolean) = shadowOf(app.getSystemService(AppOpsManager::class.java))
+            .setMode("android:write_settings", Process.myUid(), app.packageName, if (yes) AppOpsManager.MODE_ALLOWED else AppOpsManager.MODE_ERRORED)
+        Settings.System.putInt(app.contentResolver, key, 120_000)
         allowed(false)
         lockScreen()
         pressInDialog(AlertDialog.BUTTON_POSITIVE)
@@ -1249,7 +1309,7 @@ class HomeActivityTest {
         val x = p[0] + (s.width - step * 26) / 2 + step * (s.letters.indexOf("T") + 0.5f)
         val t = SystemClock.uptimeMillis()
         window.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, p[1] + s.height / 2f, 0))
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
         assertTrue(d.leaves.pages[d.leaves.current].any { it.label.startsWith("T") })
         shot("10-letters")
         window.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, p[1] + s.height / 2f, 0))
@@ -1272,7 +1332,7 @@ class HomeActivityTest {
 
     @Test fun badgesRemoveAndGalleryAdds() {
         edit()
-        val frame = described("Chess")!!.parent as android.widget.FrameLayout
+        val frame = described("Chess")!!.parent as FrameLayout
         val (x, y) = frame.badgeCentre()!!
         touch(x, y)
         assertTrue(items().none { it.app == "app.chess" })
@@ -1362,7 +1422,7 @@ class HomeActivityTest {
     }
 
     @Test fun readsIconPacks() {
-        val xml = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
+        val xml = XmlPullParserFactory.newInstance().newPullParser()
         xml.setInput("""<resources><iconback img1="b"/><item component="ComponentInfo{a.b/a.b.Main}" drawable="one"/>
             <item component="ComponentInfo{c.d/.Main}" drawable="two"/><item component=":BROWSER" drawable="x"/></resources>""".reader())
         assertEquals(mapOf("a.b/a.b.Main" to "one", "c.d/c.d.Main" to "two"), IconPack.read(xml))
@@ -1370,9 +1430,9 @@ class HomeActivityTest {
 
     @Test fun appHistoryIsReadOnceAndThenOnlyWhatIsNew() {
         val now = System.currentTimeMillis()
-        val stats = shadowOf(app.getSystemService(android.app.usage.UsageStatsManager::class.java))
-        shadowOf(app.getSystemService(android.app.AppOpsManager::class.java)).setMode(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, android.app.AppOpsManager.MODE_ALLOWED)
-        fun opened(id: String, ago: Long) = stats.addEvent(id, now - ago, android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND)
+        val stats = shadowOf(app.getSystemService(UsageStatsManager::class.java))
+        shadowOf(app.getSystemService(AppOpsManager::class.java)).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, AppOpsManager.MODE_ALLOWED)
+        fun opened(id: String, ago: Long) = stats.addEvent(id, now - ago, UsageEvents.Event.MOVE_TO_FOREGROUND)
         opened("app.chess", 90_000)
         opened("app.maps", 80_000)
         opened("app.chess", 70_000)
@@ -1423,7 +1483,7 @@ class HomeActivityTest {
         assertEquals(-0.3f * w, first.translationX, w * 0.02f)
         // Dragged back and dropped slowly: stays on the first page.
         for (i in 1..10) {
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(30))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(30))
             send(MotionEvent.ACTION_MOVE, w * (0.4f + 0.02f * i))
         }
         send(MotionEvent.ACTION_UP, w * 0.6f)
@@ -1446,7 +1506,7 @@ class HomeActivityTest {
 
     @Test fun androidSeesALauncher() {
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val found = app.packageManager.queryIntentActivities(i, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        val found = app.packageManager.queryIntentActivities(i, PackageManager.MATCH_DEFAULT_ONLY)
         assertTrue(found.any { it.activityInfo.name == HomeActivity::class.java.name })
     }
 
@@ -1454,11 +1514,11 @@ class HomeActivityTest {
         assertNull(text("Set as home screen")) // the only launcher here, so already the default
         val pm = shadowOf(app.packageManager)
         app.packageManager.setComponentEnabledSetting(
-            ComponentName(app, HomeActivity::class.java), android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, 0,
+            ComponentName(app, HomeActivity::class.java), PackageManager.COMPONENT_ENABLED_STATE_DISABLED, 0,
         )
         val other = ComponentName("other.launcher", "other.Home")
         pm.addActivityIfNotPresent(other)
-        pm.addIntentFilterForActivity(other, android.content.IntentFilter(Intent.ACTION_MAIN).apply {
+        pm.addIntentFilterForActivity(other, IntentFilter(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             addCategory(Intent.CATEGORY_DEFAULT)
         })
@@ -1470,9 +1530,9 @@ class HomeActivityTest {
         val asked = shadowOf(home).nextStartedActivityForResult
         if (asked != null) {
             // Android says no without showing anything.
-            shadowOf(home).receiveResult(asked.intent, android.app.Activity.RESULT_CANCELED, null)
+            shadowOf(home).receiveResult(asked.intent, Activity.RESULT_CANCELED, null)
         }
-        assertEquals(android.provider.Settings.ACTION_HOME_SETTINGS, shadowOf(home).nextStartedActivity.action)
+        assertEquals(Settings.ACTION_HOME_SETTINGS, shadowOf(home).nextStartedActivity.action)
     }
 
     /** Renders the first screen for a given set of apps: LAYOUT=<folder with apps.txt, one app id per word>. */
@@ -1488,14 +1548,14 @@ class HomeActivityTest {
         controller.destroy()
         // Nothing saved, as on a new phone.
         prefs().edit().remove("layout").commit()
-        shadowOf(app.getSystemService(android.os.BatteryManager::class.java)).setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY, 89)
+        shadowOf(app.getSystemService(BatteryManager::class.java)).setIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY, 89)
         weather("Tokyo", 61)
-        val used = shadowOf(app.getSystemService(android.app.usage.UsageStatsManager::class.java))
-        val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val used = shadowOf(app.getSystemService(UsageStatsManager::class.java))
+        val midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val each = (System.currentTimeMillis() - midnight) / 10
         listOf("com.brave.browser" to 5, "com.google.android.youtube" to 3, "com.facebook.orca" to 1).fold(midnight) { t, (id, n) ->
-            used.addEvent(id, t, android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND)
-            used.addEvent(id, t + each * n, android.app.usage.UsageEvents.Event.MOVE_TO_BACKGROUND)
+            used.addEvent(id, t, UsageEvents.Event.MOVE_TO_FOREGROUND)
+            used.addEvent(id, t + each * n, UsageEvents.Event.MOVE_TO_BACKGROUND)
             t + each * n
         }
         launch()
@@ -1537,13 +1597,13 @@ class HomeActivityTest {
     private fun goRight() = touch(window.width * 0.8f, window.height * 0.55f, window.width * 0.2f, window.height * 0.55f)
 
     /** What was last known of a chosen city, or of [here], which takes Android's permission. */
-    private fun weather(city: String, code: Int, answer: String = answer(java.time.LocalDateTime.now(), code), here: Boolean = false) = app.getSharedPreferences("launcher", 0).edit().putString("city", city)
-        .putBoolean("here", here).also { if (here) shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION) }
-        .putString("weather", org.json.JSONObject(answer).put("city", city).put("here", here).toString()).putLong("weatherAt", System.currentTimeMillis()).commit()
+    private fun weather(city: String, code: Int, answer: String = answer(LocalDateTime.now(), code), here: Boolean = false) = app.getSharedPreferences("launcher", 0).edit().putString("city", city)
+        .putBoolean("here", here).also { if (here) shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION) }
+        .putString("weather", JSONObject(answer).put("city", city).put("here", here).toString()).putLong("weatherAt", System.currentTimeMillis()).commit()
 
     /** An answer written the way the real service writes it, from [now] on. It is wet in the [wet] hours after the one that is going on. */
-    private fun answer(now: java.time.LocalDateTime, code: Int = 2, wet: IntRange = IntRange.EMPTY, kind: Int = 61, chance: Int = 70, offset: Int = java.time.ZoneId.systemDefault().rules.getOffset(now).totalSeconds, degrees: Double = 8.4): String {
-        val from = now.truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+    private fun answer(now: LocalDateTime, code: Int = 2, wet: IntRange = IntRange.EMPTY, kind: Int = 61, chance: Int = 70, offset: Int = ZoneId.systemDefault().rules.getOffset(now).totalSeconds, degrees: Double = 8.4): String {
+        val from = now.truncatedTo(ChronoUnit.HOURS)
         val times = (0L until 48).map { from.plusHours(it) }
         val days = (0L until 7).map { now.toLocalDate().plusDays(it) }
         fun <T> row(of: Iterable<T>) = of.joinToString(",", "[", "]")
@@ -1553,7 +1613,7 @@ class HomeActivityTest {
             """"current_units":{"time":"iso8601","interval":"seconds","temperature_2m":"°C","apparent_temperature":"°C","relative_humidity_2m":"%","weather_code":"wmo code","is_day":"","wind_speed_10m":"km/h"},""" +
             """"current":{"time":"$from","interval":900,"temperature_2m":$degrees,"apparent_temperature":${degrees - 3.1},"relative_humidity_2m":62,"weather_code":$code,"is_day":1,"wind_speed_10m":13.7},""" +
             """"hourly_units":{"time":"iso8601","temperature_2m":"°C","weather_code":"wmo code","is_day":"","precipitation_probability":"%"},""" +
-            """"hourly":{"time":${row(times.map { "\"$it\"" })},"temperature_2m":${row(times.map { "%.1f".format(java.util.Locale.US, 6 - 4 * Math.cos((it.hour - 3) * Math.PI / 12)) })},"weather_code":${row(times.indices.map { if (falls(it)) kind else if (it % 9 < 4) 1 else 3 })},""" +
+            """"hourly":{"time":${row(times.map { "\"$it\"" })},"temperature_2m":${row(times.map { "%.1f".format(Locale.US, 6 - 4 * Math.cos((it.hour - 3) * Math.PI / 12)) })},"weather_code":${row(times.indices.map { if (falls(it)) kind else if (it % 9 < 4) 1 else 3 })},""" +
             """"is_day":${row(times.map { if (it.hour in 7..16) 1 else 0 })},"precipitation_probability":${row(times.indices.map { if (falls(it)) chance else 5 })}},""" +
             """"daily_units":{"time":"iso8601","weather_code":"wmo code","temperature_2m_max":"°C","temperature_2m_min":"°C","precipitation_probability_max":"%"},""" +
             """"daily":{"time":${row(days.map { "\"$it\"" })},"weather_code":[$code,0,2,3,61,71,95],"temperature_2m_max":[11.2,12.0,10.4,9.1,8.0,5.2,7.0],"temperature_2m_min":[2.6,3.0,2.2,1.4,-1.0,-3.6,0.4],"precipitation_probability_max":[${if (wet.isEmpty()) 5 else chance},0,10,20,80,60,null]}}"""
@@ -1569,21 +1629,21 @@ class HomeActivityTest {
         relaunchCalm()
         assertNull("nothing playing, so nothing to show", find { it is MusicCard })
 
-        val player = android.media.session.MediaController(app, android.media.session.MediaSession(app, "t").sessionToken)
+        val player = MediaController(app, MediaSession(app, "t").sessionToken)
         val cover = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888).apply {
-            Canvas(this).drawPaint(android.graphics.Paint().apply {
-                shader = android.graphics.LinearGradient(0f, 0f, 300f, 300f, 0xFFFF2D88.toInt(), 0xFF5A2DFF.toInt(), android.graphics.Shader.TileMode.CLAMP)
+            Canvas(this).drawPaint(Paint().apply {
+                shader = LinearGradient(0f, 0f, 300f, 300f, 0xFFFF2D88.toInt(), 0xFF5A2DFF.toInt(), Shader.TileMode.CLAMP)
             })
         }
         shadowOf(player).apply {
             setPackageName("app.music")
             setMetadata(
-                android.media.MediaMetadata.Builder().putString("android.media.metadata.TITLE", "Midnight Walk Through Town").putString("android.media.metadata.ARTIST", "The Black Cats")
+                MediaMetadata.Builder().putString("android.media.metadata.TITLE", "Midnight Walk Through Town").putString("android.media.metadata.ARTIST", "The Black Cats")
                     .putLong("android.media.metadata.DURATION", 200_000).putBitmap("android.media.metadata.ALBUM_ART", cover).build(),
             )
-            setPlaybackState(android.media.session.PlaybackState.Builder().setState(3, 80_000, 1f).build())
+            setPlaybackState(PlaybackState.Builder().setState(3, 80_000, 1f).build())
         }
-        shadowOf(app.getSystemService(android.media.session.MediaSessionManager::class.java)).addController(player)
+        shadowOf(app.getSystemService(MediaSessionManager::class.java)).addController(player)
         weather("Tokyo", 2)
         controller.destroy()
         launch()
@@ -1611,10 +1671,10 @@ class HomeActivityTest {
     }
 
     /** Answers like the weather service, and like the one that knows where cities are. */
-    private fun service(answer: () -> String): okhttp3.mockwebserver.MockWebServer {
-        val server = okhttp3.mockwebserver.MockWebServer()
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(r: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+    private fun service(answer: () -> String): MockWebServer {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(r: RecordedRequest): MockResponse {
                 val name = r.requestUrl!!.queryParameter("name")
                 val body = when {
                     r.path!!.startsWith("/v1/forecast") -> answer()
@@ -1624,7 +1684,7 @@ class HomeActivityTest {
                     // Without a match there is no list at all.
                     else -> """{"generationtime_ms":0.3}"""
                 }
-                return okhttp3.mockwebserver.MockResponse().setBody(body)
+                return MockResponse().setBody(body)
             }
         }
         server.start()
@@ -1641,11 +1701,11 @@ class HomeActivityTest {
             Thread.sleep(20)
             settle()
         }
-        org.junit.Assert.fail("never happened: $what")
+        Assert.fail("never happened: $what")
     }
 
-    private fun day(hour: Int, minute: Int = 0) = java.time.LocalDateTime.of(2026, 12, 29, hour, minute)
-    private fun ms(t: java.time.LocalDateTime, offset: Int = 32400) = t.toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(offset)) * 1000
+    private fun day(hour: Int, minute: Int = 0) = LocalDateTime.of(2026, 12, 29, hour, minute)
+    private fun ms(t: LocalDateTime, offset: Int = 32400) = t.toEpochSecond(ZoneOffset.ofTotalSeconds(offset)) * 1000
 
     @Test fun readsWeather() {
         val server = service { answer(day(14), 71, offset = 32400, degrees = -0.6) }
@@ -1666,9 +1726,9 @@ class HomeActivityTest {
 
     /** If the service refused what is new in the question, the old question must still work. */
     @Test fun weatherSurvivesARefusedQuestion() {
-        val server = okhttp3.mockwebserver.MockWebServer()
-        server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(400).setBody("""{"error":true,"reason":"Cannot initialize"}"""))
-        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"utc_offset_seconds":32400,"current":{"temperature_2m":8.4,"weather_code":3,"is_day":1},"daily":{"time":["2026-12-29"],"weather_code":[3],"temperature_2m_max":[11.2],"temperature_2m_min":[2.6]}}"""))
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":true,"reason":"Cannot initialize"}"""))
+        server.enqueue(MockResponse().setBody("""{"utc_offset_seconds":32400,"current":{"temperature_2m":8.4,"weather_code":3,"is_day":1},"daily":{"time":["2026-12-29"],"weather_code":[3],"temperature_2m_max":[11.2],"temperature_2m_min":[2.6]}}"""))
         server.start()
         Weather.forecast = server.url("").toString().trimEnd('/')
         val n = Weather.read(Weather.ask(Weather.Spot("Tokyo", 35.69, 139.69), false).put("city", "Tokyo").toString())!!.at(ms(day(14)), ms(day(14)))
@@ -1677,10 +1737,10 @@ class HomeActivityTest {
     }
 
     @Test fun plainAnswersAreEnoughAndBadOnesAreNotAskedForAgain() {
-        var body = """{"utc_offset_seconds":32400,"current":{"temperature_2m":8.4,"weather_code":3,"is_day":1},"daily":{"time":["${java.time.LocalDate.now()}"],"weather_code":[3],"temperature_2m_max":[11.2],"temperature_2m_min":[2.6]}}"""
-        val server = okhttp3.mockwebserver.MockWebServer()
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(r: okhttp3.mockwebserver.RecordedRequest) = okhttp3.mockwebserver.MockResponse().apply { if ("hourly" in r.path!!) setResponseCode(400) else setBody(body) }
+        var body = """{"utc_offset_seconds":32400,"current":{"temperature_2m":8.4,"weather_code":3,"is_day":1},"daily":{"time":["${LocalDate.now()}"],"weather_code":[3],"temperature_2m_max":[11.2],"temperature_2m_min":[2.6]}}"""
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(r: RecordedRequest) = MockResponse().apply { if ("hourly" in r.path!!) setResponseCode(400) else setBody(body) }
         }
         server.start()
         base = server.url("").toString().trimEnd('/')
@@ -1706,7 +1766,7 @@ class HomeActivityTest {
         assertEquals(4, asked)
         repeat(3) { visit() }
         assertEquals("a pause after a failure", asked, server.requestCount)
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(61))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(61))
         visit()
         until("another try") { !Weather.busy }
         assertEquals(asked + 2, server.requestCount)
@@ -1717,7 +1777,7 @@ class HomeActivityTest {
     }
 
     @Test fun weatherSaysWhatComesNext() {
-        fun line(now: java.time.LocalDateTime, answer: String, asked: java.time.LocalDateTime = now) = Weather.Report(org.json.JSONObject(answer).put("city", "Tokyo")).at(ms(now), ms(asked)).line(app)
+        fun line(now: LocalDateTime, answer: String, asked: LocalDateTime = now) = Weather.Report(JSONObject(answer).put("city", "Tokyo")).at(ms(now), ms(asked)).line(app)
         val two = day(14, 20)
         assertEquals("High 11°, low 3°", line(two, answer(two, offset = 32400)))
         assertEquals("Rain from 5 PM", line(two, answer(two, wet = 3..5, offset = 32400)))
@@ -1731,12 +1791,12 @@ class HomeActivityTest {
         assertEquals("Tomorrow 12°, sunny", line(day(19), answer(day(19), offset = 32400)))
         assertEquals("Rain from 1 AM", line(day(22), answer(day(22), wet = 3..5, offset = 32400)))
         assertEquals("nothing new for a day", "Updated 14 h ago", line(day(23), answer(day(9), offset = 32400), day(9)))
-        shadowOf(app).let { android.provider.Settings.System.putString(app.contentResolver, "time_12_24", "24") }
+        shadowOf(app).let { Settings.System.putString(app.contentResolver, "time_12_24", "24") }
         assertEquals("Rain from 17:00", line(two, answer(two, wet = 3..5, offset = 32400)))
     }
 
     @Test fun weatherMovesOnWhileHomeStaysInFront() {
-        val server = service { answer(java.time.LocalDateTime.now()) }
+        val server = service { answer(LocalDateTime.now()) }
         prefs().edit().putString("citySpot", """{"for":"Tokyo","name":"Tokyo","lat":35.69,"lon":139.69}""").commit()
         weather("Tokyo", 1)
         relaunchCalm()
@@ -1744,12 +1804,12 @@ class HomeActivityTest {
         assertEquals("new enough", 0, asked())
         prefs().edit().putLong("weatherAt", System.currentTimeMillis() - 1_900_000).commit()
         val later = shadowOf(Looper.getMainLooper())
-        later.idleFor(java.time.Duration.ofMinutes(11))
+        later.idleFor(Duration.ofMinutes(11))
         until("an answer") { !Weather.busy }
         assertEquals("nobody touched it, but half an hour is over", 1, asked())
         prefs().edit().putLong("weatherAt", System.currentTimeMillis() - 1_900_000).commit()
         controller.pause().stop()
-        later.idleFor(java.time.Duration.ofMinutes(25))
+        later.idleFor(Duration.ofMinutes(25))
         assertEquals("out of sight it doesn't ask", 1, asked())
         controller.restart().resume()
         until("an answer when home is back") { asked() == 2 && !Weather.busy }
@@ -1757,7 +1817,7 @@ class HomeActivityTest {
     }
 
     @Test fun oldWeatherGivesWayToTheForecast() {
-        val r = Weather.Report(org.json.JSONObject(answer(day(9), 1, wet = 5..6, offset = 32400, degrees = 3.0)).put("city", "Tokyo"))
+        val r = Weather.Report(JSONObject(answer(day(9), 1, wet = 5..6, offset = 32400, degrees = 3.0)).put("city", "Tokyo"))
         val soon = r.at(ms(day(9, 40)), ms(day(9)))
         assertEquals("3 1", "${soon.degrees} ${soon.code}")
         val later = r.at(ms(day(14, 30)), ms(day(9)))
@@ -1766,7 +1826,7 @@ class HomeActivityTest {
         val next = r.at(ms(day(9).plusDays(1)), ms(day(9)))
         assertEquals("the day moves on with the clock", "12 3", "${next.high} ${next.low}")
         // Nine in the morning in Tokyo is the evening before in New York.
-        val york = Weather.Report(org.json.JSONObject(answer(day(19).minusDays(1), offset = -18000)).put("city", "New York")).at(ms(day(9)), ms(day(9)))
+        val york = Weather.Report(JSONObject(answer(day(19).minusDays(1), offset = -18000)).put("city", "New York")).at(ms(day(9)), ms(day(9)))
         assertEquals("28 19", "${york.time.dayOfMonth} ${york.time.hour}")
     }
 
@@ -1786,19 +1846,19 @@ class HomeActivityTest {
     }
 
     private fun setPlace(lat: Double, lon: Double, way: String = "network") {
-        val m = shadowOf(app.getSystemService(android.location.LocationManager::class.java))
+        val m = shadowOf(app.getSystemService(LocationManager::class.java))
         m.setProviderEnabled(way, true)
-        m.setLastKnownLocation(way, android.location.Location(way).apply { latitude = lat; longitude = lon; accuracy = 2000f; time = System.currentTimeMillis(); elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
+        m.setLastKnownLocation(way, Location(way).apply { latitude = lat; longitude = lon; accuracy = 2000f; time = System.currentTimeMillis(); elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
     }
 
     private fun prefs() = app.getSharedPreferences("launcher", 0)
 
     @Test fun weatherFollowsThePhoneOnceAllowed() {
         prefs().edit().remove("city").remove("weather").commit()
-        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
-        val server = service { answer(java.time.LocalDateTime.now(), 61, wet = 0..2, offset = 32400) }
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+        val server = service { answer(LocalDateTime.now(), 61, wet = 0..2, offset = 32400) }
         fun asked(): String {
-            while (true) server.takeRequest(3, java.util.concurrent.TimeUnit.SECONDS)!!.requestUrl!!.let { u -> if (u.encodedPath == "/v1/forecast") return "${u.queryParameter("latitude")} ${u.queryParameter("longitude")}" }
+            while (true) server.takeRequest(3, TimeUnit.SECONDS)!!.requestUrl!!.let { u -> if (u.encodedPath == "/v1/forecast") return "${u.queryParameter("latitude")} ${u.queryParameter("longitude")}" }
         }
         relaunchCalm()
         until("the first weather") { Weather.now != null && !Weather.busy }
@@ -1812,12 +1872,12 @@ class HomeActivityTest {
         shot("30-forecast-first")
         press("Use my location")
         val request = shadowOf(home).lastRequestedPermission
-        assertEquals(listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), request.requestedPermissions.toList())
+        assertEquals(listOf(Manifest.permission.ACCESS_COARSE_LOCATION), request.requestedPermissions.toList())
         assertFalse("not before Android has said yes", Weather.following(app))
 
         setPlace(35.44371, 139.63803)
-        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-        home.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        home.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(PackageManager.PERMISSION_GRANTED))
         until("the weather of here") { Weather.now?.here == true && !Weather.busy }
         assertEquals("about a kilometre is all that is told", "35.44 139.64", asked())
         assertFalse("a place can't be both", said().contains("Tokyo"))
@@ -1828,12 +1888,12 @@ class HomeActivityTest {
         Weather.refresh(app)
         settle()
         assertEquals(before, server.requestCount)
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(6))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(6))
         setPlace(35.4501, 139.6402)
         Weather.refresh(app)
         until("a look around") { !Weather.busy }
         assertEquals("just around the corner", before, server.requestCount)
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(6))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(6))
         setPlace(35.0116, 135.7681)
         Weather.refresh(app)
         until("the weather of Kyoto") { !Weather.busy && server.requestCount > before }
@@ -1847,9 +1907,9 @@ class HomeActivityTest {
     }
 
     /** A city from an older version, while the phone is somewhere else by now. */
-    private fun inTokyoWithHachinohe(): okhttp3.mockwebserver.MockWebServer {
-        val server = service { answer(java.time.LocalDateTime.now(), offset = 32400) }
-        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
+    private fun inTokyoWithHachinohe(): MockWebServer {
+        val server = service { answer(LocalDateTime.now(), offset = 32400) }
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
         weather("Hachinohe", 1)
         prefs().edit().remove("placeAsked").remove("here").putBoolean("weatherOpened", true).commit()
         setPlace(35.68124, 139.76712)
@@ -1864,7 +1924,7 @@ class HomeActivityTest {
         assertTrue(said(), said().endsWith("Hachinohe. Tap to use your location"))
         until("Android's question, without anyone having to look for it") { shadowOf(home).lastRequestedPermission != null }
         val request = shadowOf(home).lastRequestedPermission
-        assertEquals(listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), request.requestedPermissions.toList())
+        assertEquals(listOf(Manifest.permission.ACCESS_COARSE_LOCATION), request.requestedPermissions.toList())
         // Something else came in between, such as a call.
         controller.windowFocusChanged(false)
         home.onRequestPermissionsResult(request.requestCode, emptyArray(), intArrayOf())
@@ -1881,7 +1941,7 @@ class HomeActivityTest {
 
     private fun answerAndroid(yes: Boolean) {
         val request = shadowOf(home).lastRequestedPermission
-        if (yes) shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (yes) shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
         home.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(if (yes) 0 else -1))
         settle()
     }
@@ -1901,7 +1961,7 @@ class HomeActivityTest {
         tapWeather()
         shot("30-forecast-old")
         val row = described("Use my location")!!
-        val seen = android.graphics.Rect()
+        val seen = Rect()
         assertTrue("it has to be scrolled to", row.getGlobalVisibleRect(seen) && seen.height() == row.height)
         assertNotNull(text("Now it stays on Hachinohe wherever you go."))
         assertFalse("seen once is enough", said().contains("Tap to use"))
@@ -1911,8 +1971,8 @@ class HomeActivityTest {
         answerAndroid(false)
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         settle()
-        assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(home).nextStartedActivity.action)
-        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(home).nextStartedActivity.action)
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
         Weather.refresh(app)
         until("the weather of here, once it was allowed there") { Weather.now?.city == "Chiyoda City" && !Weather.busy }
         assertTrue(Weather.now!!.here)
@@ -1931,7 +1991,7 @@ class HomeActivityTest {
         until("the weather of here") { Weather.now?.city == "Chiyoda City" && !Weather.busy }
         assertTrue(Weather.now!!.here)
         // The next time it is only said, because nobody likes to be asked every day.
-        shadowOf(app).denyPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
         prefs().edit().putLong("hereAt", System.currentTimeMillis() - 4 * 3_600_000).commit()
         relaunchCalm()
         controller.windowFocusChanged(true)
@@ -1943,7 +2003,7 @@ class HomeActivityTest {
 
     @Test fun locationThatIsOffIsSwitchedOnRightAway() {
         val server = inTokyoWithHachinohe()
-        val phone = shadowOf(app.getSystemService(android.location.LocationManager::class.java))
+        val phone = shadowOf(app.getSystemService(LocationManager::class.java))
         phone.setLocationEnabled(false)
         // There is no connection either, at first.
         Weather.forecast = "http://127.0.0.1:1"
@@ -1951,7 +2011,7 @@ class HomeActivityTest {
         answerAndroid(true)
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         settle()
-        assertEquals(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS, shadowOf(home).nextStartedActivity.action)
+        assertEquals(Settings.ACTION_LOCATION_SOURCE_SETTINGS, shadowOf(home).nextStartedActivity.action)
         until("the reason") { said().endsWith("Hachinohe. Location is off") && !Weather.busy }
         assertNotNull(Weather.note)
         Weather.forecast = base
@@ -1965,15 +2025,15 @@ class HomeActivityTest {
 
     @Test fun aPlaceFromLongAgoIsNotCalledHere() {
         val server = inTokyoWithHachinohe()
-        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
         Weather.follow(app, true)
         until("the weather of here") { Weather.now?.here == true && Weather.now?.city == "Chiyoda City" && !Weather.busy }
         // For ten hours nobody has known where the phone is, and nobody does now.
         val clock = shadowOf(Looper.getMainLooper())
-        clock.idleFor(java.time.Duration.ofHours(10))
+        clock.idleFor(Duration.ofHours(10))
         prefs().edit().putLong("hereAt", System.currentTimeMillis() - 36_000_000).putLong("weatherAt", System.currentTimeMillis() - 1_900_000).commit()
         Weather.refresh(app)
-        for (i in 0 until 60) if (Weather.busy) { Thread.sleep(20); clock.idleFor(java.time.Duration.ofSeconds(2)) }
+        for (i in 0 until 60) if (Weather.busy) { Thread.sleep(20); clock.idleFor(Duration.ofSeconds(2)) }
         until("the weather of the last place") { !Weather.busy }
         assertEquals("Chiyoda City", Weather.now!!.city)
         assertFalse(Weather.now!!.here)
@@ -1981,7 +2041,7 @@ class HomeActivityTest {
         assertTrue(said(), said().endsWith("Can’t find where you are"))
         shot("30-lost")
         // Five minutes later the phone is found again, long before new weather is due.
-        clock.idleFor(java.time.Duration.ofMinutes(6))
+        clock.idleFor(Duration.ofMinutes(6))
         setPlace(35.0116, 135.7681)
         NamedPlaces.name = "Kyoto"
         Weather.refresh(app)
@@ -1990,7 +2050,7 @@ class HomeActivityTest {
         assertNull(Weather.block)
 
         // Somewhere else, but without a connection: what is shown is no longer where the phone is.
-        clock.idleFor(java.time.Duration.ofMinutes(6))
+        clock.idleFor(Duration.ofMinutes(6))
         server.shutdown()
         setPlace(34.69374, 135.50218)
         Weather.refresh(app)
@@ -2001,7 +2061,7 @@ class HomeActivityTest {
 
     @Test fun onlyAChosenCityStopsTheWeatherFromFollowing() {
         val server = inTokyoWithHachinohe()
-        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
         assertTrue("allowed means wanted", Weather.following(app))
         Weather.choose(app, "Osaka") // as a restored backup does
         until("the weather of here") { Weather.now?.here == true && !Weather.busy }
@@ -2014,30 +2074,30 @@ class HomeActivityTest {
     }
 
     @Test fun phoneIsAskedWhereItIs() {
-        val service = shadowOf(app.getSystemService(android.location.LocationManager::class.java))
+        val service = shadowOf(app.getSystemService(LocationManager::class.java))
         for (p in listOf("network", "fused", "gps")) service.setProviderEnabled(p, false)
         assertNull("there is nothing to ask", Where.now(app, false))
         for (p in listOf("network", "fused", "gps")) service.setProviderEnabled(p, true)
-        var got: android.location.Location? = null
+        var got: Location? = null
         fun asked(p: String) = service.getLocationRequests(p).size
-        var asking = kotlin.concurrent.thread { got = Where.now(app, true) }
+        var asking = thread { got = Where.now(app, true) }
         // Its own timers have to run too before the clock is put forward.
         fun asks(vararg ways: String) = until("a question") { ways.all { asked(it) == 1 } && asking.state == Thread.State.TIMED_WAITING }
         asks("network", "fused")
         assertEquals("satellites cost too much for this", 0, asked("gps"))
-        service.simulateLocation(android.location.Location("fused").apply { latitude = 35.0116; longitude = 135.7681; accuracy = 2000f; elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
+        service.simulateLocation(Location("fused").apply { latitude = 35.0116; longitude = 135.7681; accuracy = 2000f; elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
         settle()
         asking.join(3000)
         assertEquals("35.0116 135.7681", "${got?.latitude} ${got?.longitude}")
         assertEquals("nobody is asked any longer", 0, asked("network") + asked("fused"))
 
         // Once that is no longer new, neither of them knows. Satellites can still help whoever is waiting, but otherwise it is left at that.
-        val gps = android.location.Location("gps").apply { latitude = 35.68; longitude = 139.76; accuracy = 20f }
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31))
+        val gps = Location("gps").apply { latitude = 35.68; longitude = 139.76; accuracy = 20f }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
         for (waiting in listOf(false, true)) {
-            asking = kotlin.concurrent.thread { got = Where.now(app, waiting) }
+            asking = thread { got = Where.now(app, waiting) }
             asks("network", "fused")
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
             if (waiting) {
                 asks("gps")
                 service.simulateLocation(gps.apply { elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() })
@@ -2050,20 +2110,20 @@ class HomeActivityTest {
     }
 
     @Test fun placesGetTheirNames() {
-        val server = service { answer(java.time.LocalDateTime.now(), offset = 32400) }
-        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
-        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        val server = service { answer(LocalDateTime.now(), offset = 32400) }
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
         setPlace(35.44371, 139.63803)
         NamedPlaces.name = "Yokohama"
         prefs().edit().putBoolean("here", true).commit()
         relaunchCalm()
         until("a name") { Weather.now?.city == "Yokohama" }
-        assertEquals("Your area", Weather.Report(org.json.JSONObject(answer(day(9), offset = 32400)).put("city", "").put("here", true)).at(ms(day(9)), ms(day(9))).city)
-        assertEquals("Last known area", Weather.Report(org.json.JSONObject(answer(day(9), offset = 32400)).put("city", "").put("here", false)).at(ms(day(9)), ms(day(9))).city)
+        assertEquals("Your area", Weather.Report(JSONObject(answer(day(9), offset = 32400)).put("city", "").put("here", true)).at(ms(day(9)), ms(day(9))).city)
+        assertEquals("Last known area", Weather.Report(JSONObject(answer(day(9), offset = 32400)).put("city", "").put("here", false)).at(ms(day(9)), ms(day(9))).city)
         assertTrue(said().startsWith("8° Partly cloudy, Yokohama."))
         shot("30-here")
         // Taken back in Android's settings: the last place stays, but no longer as where the phone is.
-        shadowOf(app).denyPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
         Weather.refresh(app)
         until("the weather without permission") { Weather.now?.here == false }
         assertEquals("Yokohama", Weather.now!!.city)
@@ -2078,9 +2138,9 @@ class HomeActivityTest {
     }
 
     @Test fun locationSwitchedOffIsSaid() {
-        val server = service { answer(java.time.LocalDateTime.now()) }
-        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-        shadowOf(app.getSystemService(android.location.LocationManager::class.java)).setLocationEnabled(false)
+        val server = service { answer(LocalDateTime.now()) }
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        shadowOf(app.getSystemService(LocationManager::class.java)).setLocationEnabled(false)
         weather("Osaka", 1)
         prefs().edit().putBoolean("here", true).putBoolean("weatherDue", true).commit()
         relaunchCalm()
@@ -2090,11 +2150,11 @@ class HomeActivityTest {
         tapWeather()
         shot("30-forecast-off")
         press("The phone’s location is off")
-        assertEquals(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS, shadowOf(home).nextStartedActivity.action)
+        assertEquals(Settings.ACTION_LOCATION_SOURCE_SETTINGS, shadowOf(home).nextStartedActivity.action)
         val before = server.requestCount
         repeat(2) { Weather.refresh(app); Thread.sleep(100); settle() }
         assertEquals("nothing has changed yet", before, server.requestCount)
-        shadowOf(app.getSystemService(android.location.LocationManager::class.java)).setLocationEnabled(true)
+        shadowOf(app.getSystemService(LocationManager::class.java)).setLocationEnabled(true)
         setPlace(35.44371, 139.63803)
         NamedPlaces.name = "Yokohama"
         Weather.refresh(app)
@@ -2104,7 +2164,7 @@ class HomeActivityTest {
         assertNotNull(text("Yokohama"))
         assertTrue(Weather.now!!.here)
         // Off again: the last place stays, but from this moment on it isn't shown as where the phone is.
-        shadowOf(app.getSystemService(android.location.LocationManager::class.java)).setLocationEnabled(false)
+        shadowOf(app.getSystemService(LocationManager::class.java)).setLocationEnabled(false)
         Weather.refresh(app)
         assertFalse(Weather.now!!.here)
         assertEquals("Yokohama", Weather.now!!.city)
@@ -2113,7 +2173,7 @@ class HomeActivityTest {
     }
 
     @Test fun citiesAreLookedUpBeforeTheyAreChosen() {
-        val server = service { answer(java.time.LocalDateTime.now()) }
+        val server = service { answer(LocalDateTime.now()) }
         weather("Osaka", 1)
         relaunchCalm()
         assertTrue(said().contains("Osaka. "))
@@ -2126,7 +2186,7 @@ class HomeActivityTest {
             settle()
         }
         type("Nowhere at all")
-        until("the bad news") { org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "There’s no place called “Nowhere at all”" }
+        until("the bad news") { ShadowToast.getTextOfLatestToast() == "There’s no place called “Nowhere at all”" }
         assertEquals("Osaka", Weather.city(app))
         type("Paris, Texas")
         until("the weather of Paris") { Weather.now?.city == "Paris" && !Weather.busy }
@@ -2144,7 +2204,7 @@ class HomeActivityTest {
     }
 
     @Test fun sheetsArePulledDown() {
-        weather("Tokyo", 1, answer(java.time.LocalDateTime.now(), 1, wet = 2..4), here = true)
+        weather("Tokyo", 1, answer(LocalDateTime.now(), 1, wet = 2..4), here = true)
         relaunchCalm()
         tapWeather()
         fun sheet() = find { it is Sheet } as Sheet?
@@ -2156,7 +2216,7 @@ class HomeActivityTest {
         assertNotNull(sheet())
         assertEquals(0f, panel.translationY)
         // Sideways it's the hours that move.
-        val strip = find { it is android.widget.HorizontalScrollView && it.isShown }!!
+        val strip = find { it is HorizontalScrollView && it.isShown }!!
         drag(900f to y + 200, 200f to y + 220)
         assertTrue(strip.scrollX > 0)
         assertEquals(0f, panel.translationY)

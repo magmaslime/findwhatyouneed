@@ -1,12 +1,18 @@
 package com.magmaslime.promptlauncher
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.app.WallpaperColors
 import android.app.WallpaperManager
 import android.app.role.RoleManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -22,13 +28,22 @@ import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.TransitionDrawable
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.UserHandle
+import android.provider.AlarmClock
 import android.provider.Settings
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.TextUtils
+import android.text.format.DateFormat
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -43,6 +58,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -54,6 +70,19 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Calendar
+import java.util.Date
+import java.util.GregorianCalendar
+import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -165,7 +194,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     @Suppress("DEPRECATION")
     private fun hurry(on: Boolean) {
         if (on) {
-            lastMoved = android.os.SystemClock.uptimeMillis()
+            lastMoved = SystemClock.uptimeMillis()
             main.removeCallbacks(calm)
             main.postDelayed(calm, REST)
         }
@@ -185,7 +214,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     private val calm = object : Runnable {
         override fun run() {
             val moving = touching || meter != null || listOfNotNull(scroll, drawerOpen, folderOpen, arrive, morph, drawer?.leaves?.spring).any { it.running }
-            if (moving || android.os.SystemClock.uptimeMillis() - lastMoved < REST - 100) main.postDelayed(this, REST) else hurry(false)
+            if (moving || SystemClock.uptimeMillis() - lastMoved < REST - 100) main.postDelayed(this, REST) else hurry(false)
         }
     }
 
@@ -221,7 +250,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         override fun run() {
             if (!showsWeather() || !Weather.unasked(this@HomeActivity) || !isDefault()) return
             val busy = touching || editing || showing != null || folder != null || drawerOpen.value != 0f
-            if (busy) main.postDelayed(this, 1200) else requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), WHERE_REQUEST)
+            if (busy) main.postDelayed(this, 1200) else requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), WHERE_REQUEST)
         }
     }
 
@@ -319,7 +348,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     /** Changes screen when a focus begins or ends. Waits while something is open or being moved, unless [now]. */
     private fun followClock(now: Boolean = false) {
-        val due = Focus.due(store.plans, java.time.LocalDateTime.now())
+        val due = Focus.due(store.plans, LocalDateTime.now())
         if (due == store.due) return
         if (!now && (editing || lifted != null || folder != null || showing != null || drawerOpen.target != 0f)) return
         store.due = due
@@ -342,7 +371,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun focusSheet() {
         val rows = Rows(this)
         lateinit var fill: () -> Unit
-        fun clock(t: Int) = android.text.format.DateFormat.getTimeFormat(this).format(java.util.GregorianCalendar(2000, 0, 1, t / 60, t % 60).time)
+        fun clock(t: Int) = DateFormat.getTimeFormat(this).format(GregorianCalendar(2000, 0, 1, t / 60, t % 60).time)
         fill = {
             rows.clear()
             rows.section("Now showing")
@@ -357,13 +386,13 @@ class HomeActivity : Activity(), Blocks.Actions {
                     followClock(now = true)
                     fill()
                 }
-                fun time(at: Int, done: (Int) -> Unit) = android.app.TimePickerDialog(this, { _, h, min -> done(h * 60 + min) }, at / 60, at % 60, android.text.format.DateFormat.is24HourFormat(this)).show()
+                fun time(at: Int, done: (Int) -> Unit) = TimePickerDialog(this, { _, h, min -> done(h * 60 + min) }, at / 60, at % 60, DateFormat.is24HourFormat(this)).show()
                 rows.section(m.name)
                 rows.toggle("Turn on by itself", p.on, if (m.id == "work") "A calendar and your work apps." else "Dark and grey, with only a few apps.") { set(p.copy(on = !p.on)) }
                 if (!p.on) continue
                 rows.link("From", clock(p.from)) { time(p.from) { set(p.copy(from = it)) } }
                 rows.link("Until", clock(p.to)) { time(p.to) { set(p.copy(to = it)) } }
-                val names = (1..7).map { java.time.DayOfWeek.of(it).getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault()) }
+                val names = (1..7).map { DayOfWeek.of(it).getDisplayName(TextStyle.SHORT, Locale.getDefault()) }
                 val days = when (p.days) {
                     (1..7).toSet() -> "Every day"
                     (1..5).toSet() -> "Weekdays"
@@ -389,14 +418,14 @@ class HomeActivity : Activity(), Blocks.Actions {
             @Suppress("DEPRECATION")
             startActivityForResult(
                 Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
-                    .putExtra(Intent.EXTRA_TITLE, "prompt-launcher-${java.time.LocalDate.now()}.json"), BACKUP_REQUEST,
+                    .putExtra(Intent.EXTRA_TITLE, "prompt-launcher-${LocalDate.now()}.json"), BACKUP_REQUEST,
             )
         } catch (_: Exception) {
             toast("There's no app to save files with")
         }
     }
 
-    private fun writeBackup(uri: android.net.Uri) {
+    private fun writeBackup(uri: Uri) {
         val text = Backup.write(store, Weather.city(this), widgets::owner).toString(2)
         thread {
             // "wt" empties the file first, for when an older, longer backup is replaced.
@@ -415,7 +444,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
     }
 
-    private fun readBackup(uri: android.net.Uri) = thread {
+    private fun readBackup(uri: Uri) = thread {
         val text = try {
             contentResolver.openInputStream(uri)!!.use { s -> s.readNBytesUpTo(4_000_000).toString(Charsets.UTF_8) }
         } catch (_: Exception) {
@@ -431,8 +460,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
     }
 
-    private fun java.io.InputStream.readNBytesUpTo(most: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
+    private fun InputStream.readNBytesUpTo(most: Int): ByteArray {
+        val out = ByteArrayOutputStream()
         val part = ByteArray(16_384)
         while (out.size() < most) out.write(part, 0, read(part).also { if (it < 0) return out.toByteArray() })
         return out.toByteArray()
@@ -540,9 +569,9 @@ class HomeActivity : Activity(), Blocks.Actions {
             }
             "countdown" -> chooseDate(item)
             "screentime" -> if (!usage.hasAccess()) allow("Turn on Prompt Launcher in the list that opens.", Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-            "brief", "calendar" -> if (checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), CALENDAR_REQUEST)
-            } else startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}")))
+            "brief", "calendar" -> if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), CALENDAR_REQUEST)
+            } else startSafely(Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}")))
         }
     }
 
@@ -563,13 +592,13 @@ class HomeActivity : Activity(), Blocks.Actions {
             } else if (request == PLACE_REQUEST && !shouldShowRequestPermissionRationale(names[0])) {
                 // After two refusals Android doesn't show its question any more.
                 AlertDialog.Builder(this).setMessage("Location isn’t allowed yet. In App info, tap Permissions, then Location, then “Allow only while using the app”.")
-                    .setPositiveButton("App info") { _, _ -> startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))) }
+                    .setPositiveButton("App info") { _, _ -> startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
                     .setNegativeButton("Cancel", null).show()
             }
             return
         }
         if (request != CALENDAR_REQUEST || results.isEmpty()) return
-        if (results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) render()
+        if (results[0] == PackageManager.PERMISSION_GRANTED) render()
         // Android stops asking after two refusals.
         else if (!shouldShowRequestPermissionRationale(names[0])) toast("You can allow the calendar in App info, under Permissions")
     }
@@ -577,9 +606,9 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun control(what: String) {
         when (what) {
             "internet" -> startSafely(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS))
-            "sound" -> getSystemService(android.media.AudioManager::class.java)
-                .adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_SAME, android.media.AudioManager.FLAG_SHOW_UI)
-            "timer" -> startSafely(Intent(android.provider.AlarmClock.ACTION_SHOW_TIMERS))
+            "sound" -> getSystemService(AudioManager::class.java)
+                .adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
+            "timer" -> startSafely(Intent(AlarmClock.ACTION_SHOW_TIMERS))
         }
     }
 
@@ -589,10 +618,10 @@ class HomeActivity : Activity(), Blocks.Actions {
         val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(field) }
         AlertDialog.Builder(this).setTitle("Count down to").setView(box)
             .setPositiveButton("Choose date") { _, _ ->
-                val now = java.util.Calendar.getInstance()
-                android.app.DatePickerDialog(this, { _, y, m, d ->
-                    replace(item, item.copy(text = field.text.toString().trim().ifEmpty { "The day" }, format = "%04d-%02d-%02d".format(java.util.Locale.US, y, m + 1, d)))
-                }, now.get(java.util.Calendar.YEAR), now.get(java.util.Calendar.MONTH), now.get(java.util.Calendar.DAY_OF_MONTH)).show()
+                val now = Calendar.getInstance()
+                DatePickerDialog(this, { _, y, m, d ->
+                    replace(item, item.copy(text = field.text.toString().trim().ifEmpty { "The day" }, format = "%04d-%02d-%02d".format(Locale.US, y, m + 1, d)))
+                }, now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH)).show()
             }
             .setNegativeButton("Cancel", null).show()
     }
@@ -627,20 +656,20 @@ class HomeActivity : Activity(), Blocks.Actions {
             override fun follow(on: Boolean) {
                 if (!on || Where.allowed(this@HomeActivity)) return Weather.follow(this@HomeActivity, on)
                 Weather.wanted(this@HomeActivity)
-                requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), PLACE_REQUEST)
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), PLACE_REQUEST)
             }
 
             override fun chooseCity() = this@HomeActivity.chooseCity()
             override fun switchLocationOn() = this@HomeActivity.switchLocationOn()
-            override fun source() { startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://open-meteo.com/"))) }
+            override fun source() { startSafely(Intent(Intent.ACTION_VIEW, Uri.parse("https://open-meteo.com/"))) }
         })
         val title = sheet("Weather", panel).heading
         title.compoundDrawablePadding = dp(8)
         title.isSingleLine = true
-        title.ellipsize = android.text.TextUtils.TruncateAt.END
+        title.ellipsize = TextUtils.TruncateAt.END
         panel.titled = { name, here, doing ->
-            title.text = if (doing.isEmpty()) name else android.text.SpannableStringBuilder("$name   $doing").apply {
-                for (span in listOf(android.text.style.RelativeSizeSpan(0.7f), android.text.style.ForegroundColorSpan(0x99FFFFFF.toInt()))) setSpan(span, name.length, length, 0)
+            title.text = if (doing.isEmpty()) name else SpannableStringBuilder("$name   $doing").apply {
+                for (span in listOf(RelativeSizeSpan(0.7f), ForegroundColorSpan(0x99FFFFFF.toInt()))) setSpan(span, name.length, length, 0)
             }
             title.setCompoundDrawablesRelative(if (here) getDrawable(R.drawable.ic_here)!!.apply { setBounds(0, 0, dp(18), dp(18)) } else null, null, null, null)
         }
@@ -674,7 +703,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         } catch (_: Exception) {
             null
         } ?: return false
-        val dark = Build.VERSION.SDK_INT >= 31 && c.colorHints and android.app.WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
+        val dark = Build.VERSION.SDK_INT >= 31 && c.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
         return dark || c.primaryColor.luminance() > 0.35f
     }
 
@@ -729,7 +758,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     /** Gives the picture to the live wallpaper, and lets Android ask to turn that on if it isn't yet. */
-    private fun bringToLife(b: Bitmap) = kotlin.concurrent.thread {
+    private fun bringToLife(b: Bitmap) = thread {
         val done = try { Live.use(this, b); true } catch (_: Exception) { false }
         main.post {
             when {
@@ -740,7 +769,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
     }
 
-    private fun useWallpaper(b: Bitmap) = kotlin.concurrent.thread {
+    private fun useWallpaper(b: Bitmap) = thread {
         val done = try {
             val m = WallpaperManager.getInstance(this)
             m.suggestDesiredDimensions(b.width, b.height)
@@ -857,7 +886,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     private fun searchRow(): View {
         val mode = Focus.mode(store.mode) ?: return searchButton()
         return LinearLayout(this).apply {
-            addView(android.widget.ImageView(context).apply {
+            addView(ImageView(context).apply {
                 contentDescription = "Focus: ${mode.name}"
                 setImageResource(mode.icon)
                 setColorFilter(Color.parseColor(look().text))
@@ -1102,7 +1131,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             setTextColor(Color.WHITE)
             contentDescription = "Folder name"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            imeOptions = EditorInfo.IME_ACTION_DONE
             setPadding(0, 0, 0, dp(14))
             setOnEditorActionListener { _, _, _ -> saveName(); folder?.requestFocus(); hideKeyboard(this); true }
         }
@@ -1745,7 +1774,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val grid = screen.pages[page]
         val cellW = views[page].width / grid.cols.toFloat()
         val cellH = views[page].height / grid.rows.toFloat()
-        val previews = mutableListOf<Pair<android.appwidget.AppWidgetProviderInfo, ImageView>>()
+        val previews = mutableListOf<Pair<AppWidgetProviderInfo, ImageView>>()
         fun name(pkg: String) = apps[pkg]?.label ?: try {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
         } catch (_: Exception) {
@@ -2167,7 +2196,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         if (d.visibility == View.VISIBLE) d.fill(shownApps(), usable()) else dropDrawer()
     }
 
-    private val finder = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val finder = Executors.newSingleThreadExecutor()
     private var look: (() -> Unit)? = null
     private val looker = Runnable { look?.invoke() }
 
@@ -2187,13 +2216,13 @@ class HomeActivity : Activity(), Blocks.Actions {
 
         override fun quick(query: String): List<Hit> {
             if (query.length < 2) return emptyList()
-            val now = java.time.LocalDateTime.now()
+            val now = LocalDateTime.now()
             val events = Agenda.coming(Agenda.events, now).map { it.second }.filter { Search.fits(query, it.title, it.place) }.take(2).map { e ->
-                val day = e.start.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM"))
-                val time = if (e.allDay) "all day" else android.text.format.DateFormat.getTimeFormat(this@HomeActivity).format(java.util.Date.from(e.start.atZone(java.time.ZoneId.systemDefault()).toInstant()))
+                val day = e.start.format(DateTimeFormatter.ofPattern("EEE d MMM"))
+                val time = if (e.allDay) "all day" else DateFormat.getTimeFormat(this@HomeActivity).format(Date.from(e.start.atZone(ZoneId.systemDefault()).toInstant()))
                 Hit(e.title, listOf("$day, $time", e.place).filter { it.isNotEmpty() }.joinToString("  ·  "), R.drawable.ic_day) {
-                    val at = e.start.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("content://com.android.calendar/time/$at")))
+                    val at = e.start.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    startSafely(Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time/$at")))
                 }
             }
             val own = OWN.filter { Search.fits(query, it.first, it.second) }.take(1).map { (name, _, go) ->
@@ -2212,8 +2241,8 @@ class HomeActivity : Activity(), Blocks.Actions {
             look = {
                 finder.execute {
                     val people = if (!People.allowed(this@HomeActivity)) emptyList() else People.find(this@HomeActivity, asked?.first ?: query).map { p ->
-                        val call = { startSafely(Intent(Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", p.number, null))); Unit }
-                        val write = { startSafely(Intent(Intent.ACTION_SENDTO, android.net.Uri.fromParts("smsto", p.number, null))); Unit }
+                        val call = { startSafely(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", p.number, null))); Unit }
+                        val write = { startSafely(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", p.number, null))); Unit }
                         Hit(p.name, (if (asked?.second == true) "Message " else "Call ") + p.number, p.face ?: R.drawable.ic_person, R.drawable.ic_message to write, if (asked?.second == true) write else call)
                     }
                     // Things to do inside the best match, such as a new message.
@@ -2226,8 +2255,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
 
         override fun elsewhere(query: String): List<Pair<String, () -> Unit>> {
-            val text = android.net.Uri.encode(query)
-            fun view(uri: String) = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+            val text = Uri.encode(query)
+            fun view(uri: String) = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
             val away = mutableListOf<Pair<String, () -> Unit>>("Web" to { searchWeb(query) })
             if (!People.allowed(this@HomeActivity) && !store.offeredPeople) away += "Find people too" to { askForPeople() }
             if (apps["com.anthropic.claude"] != null) away += "Claude" to { startSafely(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, query).setPackage("com.anthropic.claude")); Unit }
@@ -2245,7 +2274,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     private fun askForPeople() {
         store.offeredPeople = true
-        requestPermissions(arrayOf(android.Manifest.permission.READ_CONTACTS), PEOPLE_REQUEST)
+        requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), PEOPLE_REQUEST)
     }
 
     /** What this launcher's own battery use has been, and the way to everyone else's. */
@@ -2267,7 +2296,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val q = words.trim()
         if (q.isEmpty()) return
         if (!startSafely(Intent(Intent.ACTION_WEB_SEARCH).putExtra("query", q))) {
-            startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(q))))
+            startSafely(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))))
         }
     }
 
@@ -2582,7 +2611,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             rows.link("Smoothness check", note = "Shows the real frame rate while things move.") { checkSmoothness() }
             rows.link("Power use", note = "Shows what this launcher costs the battery.") { powerSheet() }
             rows.toggle("People in search", People.allowed(this), "Finds contacts by name. They stay on the phone.") {
-                if (People.allowed(this)) startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))) else askForPeople()
+                if (People.allowed(this)) startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) else askForPeople()
             }
             rows.link("Back up", note = "Saves your whole setup to a file, except the API key.") { backUp() }
             rows.link("Restore a backup") { pickBackup() }
@@ -2619,7 +2648,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         AlertDialog.Builder(this).setMessage(what + note)
             .setPositiveButton("Continue") { _, _ -> startSafely(page) }
             .setNeutralButton("App info") { _, _ ->
-                startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+                startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             }
             .setNegativeButton("Cancel", null).show()
     }
@@ -2650,7 +2679,7 @@ class HomeActivity : Activity(), Blocks.Actions {
             })
         }
         AlertDialog.Builder(this).setTitle("Claude")
-            .setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
                 store.model = Store.MODELS.getOrNull(models.checkedRadioButtonId - 1)?.first ?: store.model
                 val typed = key.text.toString().trim()
@@ -2716,7 +2745,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     /** The phone's own photo picker: recent pictures in a grid, and albums. Only what is picked can be read. File browsing is for phones without it. */
     private fun pickPicture(request: Int) = try {
         startActivityForResult(Intent("android.provider.action.PICK_IMAGES").setType("image/*"), request)
-    } catch (_: android.content.ActivityNotFoundException) {
+    } catch (_: ActivityNotFoundException) {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), request)
     }
 
@@ -2732,7 +2761,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
         if (request == WALLPAPER_REQUEST || request == LIVE_REQUEST) {
             val uri = data?.data ?: return
-            kotlin.concurrent.thread {
+            thread {
                 val picture = Fit.load(this, uri)
                 val found = picture?.let { Fit.find(it) }
                 main.post {

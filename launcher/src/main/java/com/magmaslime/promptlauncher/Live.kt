@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +19,7 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import java.io.File
 import java.time.LocalTime
+import kotlin.concurrent.thread
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -77,7 +79,7 @@ class Live : WallpaperService() {
             if (now == read || wide == 0) return
             read = now
             val (w, h) = wide to high
-            kotlin.concurrent.thread(priority = Thread.MIN_PRIORITY + 1) {
+            thread(priority = Thread.MIN_PRIORITY + 1) {
                 val b = (if (now > 0) BitmapFactory.decodeFile(file.path) else null) ?: Cats.drawing(w, h)
                 main.post { if (now == read) { cats = null; picture = b; paint(); tell() } }
                 val color = Fit.find(b).color
@@ -99,7 +101,7 @@ class Live : WallpaperService() {
         override fun onComputeColors(): WallpaperColors? {
             if (Build.VERSION.SDK_INT < 27) return null
             val back = back(this@Live) ?: Cats.GREY
-            val c = android.graphics.Color.valueOf(back)
+            val c = Color.valueOf(back)
             return if (Build.VERSION.SDK_INT >= 31) WallpaperColors(c, null, null, if (c.luminance() > 0.5f) WallpaperColors.HINT_SUPPORTS_DARK_TEXT else WallpaperColors.HINT_SUPPORTS_DARK_THEME)
             else WallpaperColors(c, null, null)
         }

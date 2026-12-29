@@ -12,8 +12,10 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.os.BatteryManager
 import android.graphics.drawable.GradientDrawable
+import android.os.BatteryManager
+import android.os.Build
+import android.text.format.DateFormat
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -94,7 +96,7 @@ fun View.lift(area: (Rect) -> Unit) {
         }
     }
     elevation = 6 * d
-    if (android.os.Build.VERSION.SDK_INT >= 28) {
+    if (Build.VERSION.SDK_INT >= 28) {
         outlineSpotShadowColor = 0x8C000000.toInt()
         outlineAmbientShadowColor = 0x8C000000.toInt()
     }
@@ -123,7 +125,7 @@ fun Context.frosted(corner: Float, smoky: Boolean = whiteBehind) = GradientDrawa
 
 /** Every card has the corners the phone gives its own widgets; only small previews have tighter ones. */
 fun Context.corner(side: Float): Float {
-    val own = if (android.os.Build.VERSION.SDK_INT >= 31) resources.getDimension(android.R.dimen.system_app_widget_background_radius) else 0f
+    val own = if (Build.VERSION.SDK_INT >= 31) resources.getDimension(android.R.dimen.system_app_widget_background_radius) else 0f
     return minOf(if (own > 0) own else 28 * resources.displayMetrics.density, side * 0.32f)
 }
 
@@ -257,9 +259,9 @@ class HeroClock(context: Context, private val ink: Int) : Tile(context, 60_000) 
 
     override fun onDraw(canvas: Canvas) {
         val now = Date()
-        val hours = SimpleDateFormat(if (android.text.format.DateFormat.is24HourFormat(context)) "HH" else "h", Locale.getDefault()).format(now)
+        val hours = SimpleDateFormat(if (DateFormat.is24HourFormat(context)) "HH" else "h", Locale.getDefault()).format(now)
         val minutes = SimpleDateFormat("mm", Locale.getDefault()).format(now)
-        val date = SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM"), Locale.getDefault()).format(now)
+        val date = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM"), Locale.getDefault()).format(now)
         paint.color = ink
         paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.LEFT

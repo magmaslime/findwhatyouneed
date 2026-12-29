@@ -2,11 +2,13 @@ package com.magmaslime.promptlauncher
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import java.util.Random
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -139,7 +141,7 @@ object Sky {
     private fun Path.behind(front: Path, gap: Float = 6f) = apply { op(front.grown(gap), Path.Op.DIFFERENCE) }
 
     private fun Path.moved(x: Float, y: Float, scale: Float = 1f) = apply {
-        transform(android.graphics.Matrix().apply { setScale(scale, scale); postTranslate(x, y) })
+        transform(Matrix().apply { setScale(scale, scale); postTranslate(x, y) })
     }
 
     // ---- the sky behind a card
@@ -163,7 +165,7 @@ object Sky {
         if (n.code < 3 && n.day) {
             glow(w * 0.9f, 0f, maxOf(w * 0.5f, h * 0.9f), 0x8CFFE9A8.toInt())
         } else if (n.code < 3) {
-            val chance = java.util.Random(7)
+            val chance = Random(7)
             repeat(34) {
                 paint.color = Color.WHITE
                 paint.alpha = 50 + chance.nextInt(150)

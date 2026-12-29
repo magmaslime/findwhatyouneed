@@ -1,5 +1,9 @@
 package com.magmaslime.promptlauncher
 
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.util.Calendar
+import kotlin.random.Random
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONArray
@@ -157,7 +161,7 @@ class LayoutTest {
     }
 
     @Test fun countsDays() {
-        val now = java.util.Calendar.getInstance().apply { set(2026, 11, 22, 23, 59, 0) }
+        val now = Calendar.getInstance().apply { set(2026, 11, 22, 23, 59, 0) }
         assertEquals(10, CountdownTile.days(null, now))
         assertEquals(0, CountdownTile.days("2026-12-22", now))
         assertEquals(1, CountdownTile.days("2026-12-23", now))
@@ -175,19 +179,19 @@ class LayoutTest {
     }
 
     @Test fun agendaPicksWhatIsNext() {
-        val now = java.time.LocalDateTime.of(2026, 12, 22, 12, 0)
+        val now = LocalDateTime.of(2026, 12, 22, 12, 0)
         fun e(t: String, day: Int, from: Int, day2: Int, to: Int, all: Boolean = false) =
-            Event(t, "", java.time.LocalDateTime.of(2026, 12, day, from, 0), java.time.LocalDateTime.of(2026, 12, day2, to, 0), all, 0)
+            Event(t, "", LocalDateTime.of(2026, 12, day, from, 0), LocalDateTime.of(2026, 12, day2, to, 0), all, 0)
         val trip = e("trip", 21, 0, 24, 0, true)
         val found = Agenda.coming(listOf(e("over", 22, 9, 22, 10), e("now", 22, 11, 22, 13), trip, e("later", 25, 9, 25, 10), e("far", 31, 9, 31, 10)), now)
         assertEquals(listOf("trip" to 22, "now" to 22, "later" to 25), found.map { it.second.title to it.first.dayOfMonth })
-        assertTrue("the end of an all-day event is not part of it", !trip.on(java.time.LocalDate.of(2026, 12, 24)))
+        assertTrue("the end of an all-day event is not part of it", !trip.on(LocalDate.of(2026, 12, 24)))
     }
 
     /** Whatever is installed: nothing twice, nothing on top of something else, and the apps used most lie loose. */
     @Test fun aNewPhoneGetsAFinishedScreen() {
         val mine = listOf("com.whatsapp", "com.ichi2.anki", "com.substack.app", "com.medium.reader", "com.anthropic.claude", "com.brave.browser", "com.facebook.orca", "dialer", "jp.a", "jp.b", "x", "y")
-        val r = kotlin.random.Random(3)
+        val r = Random(3)
         val some = List(200) { mine.filter { r.nextBoolean() }.toSet() } + listOf(emptySet(), mine.toSet())
         for (apps in some) {
             val ranked = mine.shuffled(r)

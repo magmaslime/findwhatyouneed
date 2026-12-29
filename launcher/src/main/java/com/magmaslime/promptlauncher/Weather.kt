@@ -7,8 +7,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.format.DateFormat
 import android.view.View
-import org.json.JSONArray
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -27,6 +25,8 @@ import kotlin.concurrent.thread
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * The weather from open-meteo.com, which needs no account. It is for where the phone is if the user allows that, or else for

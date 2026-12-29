@@ -6,6 +6,7 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.Process
+import java.util.Calendar
 import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.exp
@@ -35,9 +36,9 @@ class Usage(private val context: Context, private val store: Store) {
 
     /** Milliseconds each app has been in front since midnight. */
     fun today(now: Long): Map<String, Long> = try {
-        val start = java.util.Calendar.getInstance().apply {
+        val start = Calendar.getInstance().apply {
             timeInMillis = now
-            for (f in listOf(java.util.Calendar.HOUR_OF_DAY, java.util.Calendar.MINUTE, java.util.Calendar.SECOND, java.util.Calendar.MILLISECOND)) set(f, 0)
+            for (f in listOf(Calendar.HOUR_OF_DAY, Calendar.MINUTE, Calendar.SECOND, Calendar.MILLISECOND)) set(f, 0)
         }.timeInMillis
         val found = mutableListOf<Triple<Int, String, Long>>()
         val events = context.getSystemService(UsageStatsManager::class.java).queryEvents(start, now)

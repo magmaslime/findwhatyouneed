@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -67,7 +68,7 @@ class Meter(private val activity: Activity, private val position: () -> Float, p
     var report: Smooth.Report? = null
         private set
 
-    private fun words(sp: Float, colour: Int, face: android.graphics.Typeface = Face.medium) = TextView(context).apply { textSize = sp; setTextColor(colour); typeface = face }
+    private fun words(sp: Float, colour: Int, face: Typeface = Face.medium) = TextView(context).apply { textSize = sp; setTextColor(colour); typeface = face }
     private val rate = words(30f, Color.WHITE, Face.bold)
     private val facts = words(13f, 0xFFAEAEB2.toInt())
     private val verdict = words(16f, Color.WHITE)

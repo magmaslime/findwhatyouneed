@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -131,7 +132,7 @@ class MusicCard(context: Context, private val always: Boolean, private val onOpe
         card.set(0f, top, width.toFloat(), top + h)
         paint.color = tint
         val hsv = FloatArray(3).also { Color.colorToHSV(tint, it) }.also { it[2] = minOf(1f, it[2] * 1.45f) }
-        paint.shader = android.graphics.LinearGradient(0f, card.top, card.right, card.bottom, Color.HSVToColor(hsv), tint, Shader.TileMode.CLAMP)
+        paint.shader = LinearGradient(0f, card.top, card.right, card.bottom, Color.HSVToColor(hsv), tint, Shader.TileMode.CLAMP)
         canvas.drawRoundRect(card, context.corner(h), context.corner(h), paint)
         paint.shader = null
         canvas.rim(card.left, card.top, card.right, card.bottom, context.corner(h), unit)
