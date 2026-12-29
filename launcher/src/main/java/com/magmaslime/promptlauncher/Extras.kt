@@ -3,11 +3,9 @@ package com.magmaslime.promptlauncher
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.RectF
@@ -15,13 +13,12 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
-import android.net.Uri
-import android.util.LruCache
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.abs
@@ -30,7 +27,7 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /** For looking things up without holding up the screen. */
-private val work = Executors.newSingleThreadExecutor { Thread(it).apply { priority = Thread.MIN_PRIORITY } }
+val work: ExecutorService = Executors.newSingleThreadExecutor { Thread(it).apply { priority = Thread.MIN_PRIORITY } }
 
 /** The day in a few lines: a greeting, what's next in the calendar, and the weather. */
 @SuppressLint("ViewConstructor")
@@ -209,49 +206,6 @@ class CountdownTile(context: Context, private val title: String?, private val da
             val to = if (p.size == 3) LocalDate.of(p[0].toInt(), 1, 1).plusMonths(p[1] - 1).plusDays(p[2] - 1) else LocalDate.of(today.year + 1, 1, 1)
             return ChronoUnit.DAYS.between(today, to).coerceAtLeast(0)
         }
-    }
-}
-
-/** A photo of your own. */
-@SuppressLint("ViewConstructor")
-class PhotoTile(context: Context, private val uri: String?) : Tile(context, 3_600_000) {
-    private var picture = uri?.let { cache[it] }
-    private var tried = false
-    private var failed = false
-
-    override fun onDraw(canvas: Canvas) {
-        val s = width.toFloat()
-        val p = picture
-        if (p == null) {
-            card(canvas, 0xFF2C2C2E.toInt())
-            if (uri != null && !tried) {
-                tried = true
-                work.execute {
-                    // Sharp enough to fill the widget from edge to edge.
-                    val b = Fit.load(context, Uri.parse(uri)) { w, h -> minOf(w, h) / 900 }
-                    post {
-                        picture = b
-                        if (b == null) failed = true else cache.put(uri, b)
-                        invalidate()
-                    }
-                }
-            }
-            paint.lettering(minOf(s * 0.085f, 15 * unit), 0xB3FFFFFF.toInt(), align = Paint.Align.CENTER)
-            if (uri == null || failed) canvas.drawText("Tap to add a photo", s / 2, height / 2f, paint)
-        } else {
-            val scale = maxOf(s / p.width, height.toFloat() / p.height)
-            paint.shader = BitmapShader(p, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
-                setLocalMatrix(Matrix().apply { setScale(scale, scale); postTranslate((s - p.width * scale) / 2, (height - p.height * scale) / 2) })
-            }
-            card(canvas, Color.WHITE)
-            paint.shader = null
-        }
-        contentDescription = "Photo"
-    }
-
-    private companion object {
-        /** Kept so that redrawing the home screen doesn't make them flicker. */
-        val cache = LruCache<String, Bitmap>(4)
     }
 }
 

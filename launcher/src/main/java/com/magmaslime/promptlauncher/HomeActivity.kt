@@ -731,19 +731,27 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
     }
 
-    /** The photo widget a picture is being picked for. */
-    private var choosing: Item? = null
-
     override fun touched(item: Item) {
         when (item.type) {
-            "photo" -> {
-                choosing = item
-                pickPicture(Request.PHOTO)
-            }
             "countdown" -> if (Edit.find(screen, item) != null) chooseDate(item)
             "screentime" -> if (!usage.hasAccess()) allow(Settings.ACTION_USAGE_ACCESS_SETTINGS)
             "brief", "calendar" -> if (Agenda.allowed(this)) openCalendar() else requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), Request.CALENDAR)
         }
+    }
+
+    override fun photo(item: Item, shown: PhotoTile) {
+        if (item.text == null && !Photos.allowed(this)) return askForPhotos()
+        val uri = shown.turn ?: return photoSheet(item)
+        val look = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (!startSafely(look, shown)) toast("There’s no app to show photos with")
+    }
+
+    /** The photo widget a picture is being picked for. */
+    private var choosing: Item? = null
+
+    fun choosePhoto(item: Item) {
+        choosing = item
+        pickPicture(Request.PHOTO)
     }
 
     // ---- asking Android or another app
@@ -792,6 +800,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         val never = !yes && !shouldShowRequestPermissionRationale(names[0])
         when (request) {
             Request.CALENDAR -> if (yes) render() else if (never) toast("You can allow the calendar in App info, under Permissions")
+            // Allowing only a few photos counts as a no to seeing them all.
+            Request.PHOTOS -> if (Photos.allowed(this)) render() else if (never) toast("You can allow photos in App info, under Permissions")
             Request.PEOPLE -> {
                 allApps.searchAgain()
                 if (never) toast("You can allow contacts in App info, under Permissions")
@@ -825,4 +835,5 @@ object Request {
     const val PEOPLE = 10
     const val PLACE = 11
     const val WHERE = 12
+    const val PHOTOS = 13
 }

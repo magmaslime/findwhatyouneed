@@ -43,6 +43,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
 
         /** A tap on a widget that does something of its own. */
         fun touched(item: Item)
+        fun photo(item: Item, shown: PhotoTile)
         fun control(what: String)
         fun player(pkg: String)
     }
@@ -59,6 +60,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
 
     private val filter = theme.tint?.let { tinted(Color.parseColor(it)) } ?: if (theme.grayscale) GREY else null
     private val rows = mutableListOf<() -> Unit>()
+    private var photos = 0
 
     /** Fills suggestion rows again. */
     fun refresh() = rows.forEach { it() }
@@ -84,7 +86,7 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
                 .let { tile(it, "Screen time", item) }.tap { actions.touched(item) }
             "breathe" -> tile(BreatheTile(context), "Breathe", item)
             "countdown" -> tile(CountdownTile(context, item.text, item.format), "Countdown", item).tap { actions.touched(item) }
-            "photo" -> PhotoTile(context, item.text).let { sized(it, "Photo", item) }.tap { actions.touched(item) }
+            "photo" -> PhotoTile(context, item.text, item.format ?: Photos.USUAL, photos++).let { photo -> sized(photo, "Photo", item).tap { actions.photo(item, photo) } }
             "controls" -> ControlsBar(context) { actions.control(it) }
             "widget" -> actions.widget(item.widget ?: 0)
             "shortcut" -> apps[item.app.orEmpty()]?.let { shortcut(it, item) } ?: View(context)

@@ -1,6 +1,5 @@
 package com.magmaslime.promptlauncher
 
-import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -88,10 +87,7 @@ class Apps(private val context: Context) {
     fun unwatch(callback: LauncherApps.Callback) = service.unregisterCallback(callback)
 
     /** Opens an app; its window grows out of [from] when given. */
-    fun open(app: App, from: View?): Boolean = attempt {
-        val options = from?.takeIf { it.isAttachedToWindow }?.let { ActivityOptions.makeScaleUpAnimation(it, 0, 0, it.width, it.height).toBundle() }
-        service.startMainActivity(app.component, Process.myUserHandle(), null, options)
-    }
+    fun open(app: App, from: View?): Boolean = attempt { service.startMainActivity(app.component, Process.myUserHandle(), null, from?.growing()) }
 
     private var drawn: Pair<List<App>, String>? = null
 

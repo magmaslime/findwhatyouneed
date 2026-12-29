@@ -1,5 +1,6 @@
 package com.magmaslime.promptlauncher
 
+import android.app.ActivityOptions
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
 import android.text.format.DateFormat
@@ -116,9 +118,12 @@ fun Context.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 /** A time the way the phone shows it, with 12 or 24 hours. */
 fun Context.timeOfDay(t: LocalDateTime): String = DateFormat.getTimeFormat(this).format(Date.from(t.atZone(ZoneId.systemDefault()).toInstant()))
 
+/** What opens from this grows out of it. */
+fun View.growing(): Bundle? = if (isAttachedToWindow) ActivityOptions.makeScaleUpAnimation(this, 0, 0, width, height).toBundle() else null
+
 /** Goes to a screen outside the launcher. False if this phone has none for it. */
-fun Context.startSafely(i: Intent) = try {
-    startActivity(i)
+fun Context.startSafely(i: Intent, from: View? = null) = try {
+    startActivity(i, from?.growing())
     true
 } catch (_: Exception) {
     false

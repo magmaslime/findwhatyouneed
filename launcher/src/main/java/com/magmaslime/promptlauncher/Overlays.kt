@@ -103,7 +103,7 @@ class PopMenu(context: Context, private val anchor: RectF, picture: Bitmap?, pri
                 setOnClickListener { dismiss(); c.action() }
             }, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
         }
-        addView(card, LayoutParams(dp(256), WRAP_CONTENT))
+        addView(card, LayoutParams(dp(268), WRAP_CONTENT))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {

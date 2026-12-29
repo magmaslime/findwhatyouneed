@@ -42,7 +42,14 @@ fun HomeActivity.itemMenu(h: Held) {
                 else offer("Big Folder", R.drawable.ic_widgets) { sizeFolder(from, 2) }
             }
             "stack" -> offer("Edit Stack", R.drawable.ic_edit) { editStack(item) }
-            "photo" -> offer("Choose Photo", R.drawable.ic_edit) { touched(item) }
+            "photo" -> {
+                fun tile() = views.getOrNull(from.page)?.frame(from.index)?.anchor as? PhotoTile
+                tile()?.turn?.let { uri ->
+                    offer("Next Photo", R.drawable.ic_shuffle) { tile()?.next() }
+                    offer("Never Show This One", R.drawable.ic_hide) { Photos.never(this, uri); tile()?.next() }
+                }
+                offer("Choose Photos", R.drawable.ic_edit) { photoSheet(item) }
+            }
             "countdown" -> offer("Change Date", R.drawable.ic_edit) { touched(item) }
         }
         if (app == null && item.type != "folder" && item.type != "shortcut") {

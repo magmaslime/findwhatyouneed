@@ -76,7 +76,7 @@ class LayoutReader(private val known: Set<String>?) {
         val bare = Item(type, o.optInt("x"), o.optInt("y"), o.optInt("w", 1).coerceIn(1, page.cols), o.optInt("h", 1).coerceIn(1, page.rows))
         return filled(bare, o, where)?.copy(
             text = o.str("text")?.take(500),
-            format = o.str("format")?.take(60)?.let { if (type != "countdown" || DATE.matches(it)) it else wrong("$where.format", "\"$it\" is not a date like 2027-03-31") },
+            format = o.str("format")?.take(60)?.let { format(it, type, "$where.format") },
             show = choice(o, "show", SHOW, where),
             color = colour(o, "color", where),
             bg = colour(o, "bg", where),
@@ -121,6 +121,12 @@ class LayoutReader(private val known: Set<String>?) {
     private fun wrong(where: String, what: String): Nothing? {
         problems += "$where: $what"
         return null
+    }
+
+    private fun format(f: String, type: String, where: String): String? = when {
+        type == "countdown" && !DATE.matches(f) -> wrong(where, "\"$f\" is not a date like 2027-03-31")
+        type == "photo" && !Photos.FORMAT.matches(f) -> wrong(where, "\"$f\" is not a number up to 999, week or month, each with or without \" all\" after it")
+        else -> f
     }
 
     private fun colour(o: JSONObject, key: String, where: String): String? {

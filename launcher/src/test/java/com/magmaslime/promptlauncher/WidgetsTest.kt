@@ -155,19 +155,10 @@ class WidgetsTest : HomeTest() {
         }
         val sides = 48..360 step 24
         for (w in sides) for (h in sides) {
-            for (view in listOf(WeatherTile(home), CalendarTile(home, Color.RED), BriefCard(home), PhotoTile(home, null), MusicCard(home, true) {})) check(view, w, h)
+            for (view in listOf(WeatherTile(home), CalendarTile(home, Color.RED), BriefCard(home), PhotoTile(home, null, "20", 0), PhotoTile(home, "content://nothing", "20", 0), MusicCard(home, true) {})) check(view, w, h)
         }
         for (s in sides) for (view in listOf(RingsTile(home), CountdownTile(home, "The longest name for a day", null))) check(view, s, s)
         assertEquals("", wrong.joinToString("\n"))
-    }
-
-    @Test fun photosComeFromThePhotoPicker() {
-        Weather.places = "http://127.0.0.1:1"
-        store().save(Layout(Theme(), listOf(Page(4, 6, listOf(Item("photo", 0, 0, 2, 2)))), emptyList(), emptyMap()), null)
-        controller.destroy()
-        launch()
-        press("Photo")
-        assertEquals("android.provider.action.PICK_IMAGES", shadowOf(home).nextStartedActivityForResult.intent.action)
     }
 
     @Test fun suggestsWhatIsOpened() {

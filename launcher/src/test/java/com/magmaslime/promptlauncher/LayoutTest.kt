@@ -69,6 +69,19 @@ class LayoutTest {
         assertEquals(2, p.problems.size) // no date, and the same widget twice
     }
 
+    @Test fun photosTakeTurnsInAKnownWay() {
+        for (good in listOf("20", "5", "week", "month", "300 all", "month all")) {
+            val p = Layout.parse(layout("""{"type":"photo","format":"$good","x":0,"y":0,"w":2,"h":2}"""), known)
+            assertEquals(good, p.layout.pages[0].items[0].format)
+            assertEquals(emptyList<String>(), p.problems)
+        }
+        for (bad in listOf("0", "year", "all", "week  all", "2000", "' OR 1=1")) {
+            val p = Layout.parse(layout("""{"type":"photo","format":"$bad","x":0,"y":0,"w":2,"h":2}"""), known)
+            assertNull(bad, p.layout.pages[0].items[0].format)
+            assertEquals(1, p.problems.size)
+        }
+    }
+
     @Test fun sortsAppsByWhatTheyAreFor() {
         for ((id, name, kind) in listOf(Triple("jp.co.recruit.hotpepper.gourmet", "ホットペッパー", "Work & study"), Triple("com.duolingo", "Duolingo", "Work & study"), Triple("com.duosecurity.duomobile", "Duo Mobile", "Tools"), Triple("org.freeotp", "FreeOTP", "Money")))
             assertEquals(id, kind, Categories.of(id, name, -1))

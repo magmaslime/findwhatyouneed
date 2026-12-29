@@ -39,7 +39,8 @@ Item types:
 - music: what is playing, with buttons; 4x1. Invisible while nothing plays. - weather: the weather now at 2x2 or 4x1; 4x2 and 2x3 add the coming days. - rings: a square tile with rings for battery, day and year. Best at 2x2.
 - stack: several widgets in one place, swiped up and down. "cards" is a list of two or more of weather, calendar, analog, rings, screentime, breathe, countdown, brief. Best at 2x2.
 - brief: greeting, next calendar events and weather; 4x2. - controls: torch, internet, sound and timer buttons; 4x1.
-- screentime: today's phone use. - breathe: a breathing exercise. - countdown: days until a date; "text" is its name, "format" the date as yyyy-MM-dd. - photo: a picture the user picks by tapping it; keep its "text" as it is. All four are squares, best at 2x2.
+- screentime: today's phone use. - breathe: a breathing exercise. - countdown: days until a date; "text" is its name, "format" the date as yyyy-MM-dd. All three are squares, best at 2x2.
+- photo: takes turns with the phone's latest photos, another one each time the phone is unlocked; any size. "format" says which: how many of the latest ("20" if left out), "week" or "month". That is camera photos only; " all" after it, as in "month all", lets in screenshots and downloads. With "text" it always shows the one photo the user picked: keep that text as it is, or leave it out to take turns. You never see the photos.
 - battery: battery percentage.
 - suggestions: a row of the apps the user is likely to want now, chosen by the launcher; one app per column of width, so usually 4x1.
 - widget: another app's widget. "widget" is its number. - shortcut: opens one part of an app, using "app", "shortcut" and "text". You can move, resize or remove the widgets and shortcuts in the current layout, but not make new ones; the user adds them by hand.

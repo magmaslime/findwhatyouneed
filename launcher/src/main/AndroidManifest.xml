@@ -19,6 +19,13 @@
     <!-- Asked for once if the weather is on the home screen, and when "Use my location" is switched on: the rough area, never the exact spot -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
+    <!-- Asked for only when the photo widget is told to show the latest photos. They never leave the phone. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
     <!-- Asked for only when search is told to find people -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
