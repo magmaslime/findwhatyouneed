@@ -29,6 +29,21 @@ class FocusTest {
         assertEquals("night", Focus.due(plans, at("2026-12-22T22:30")))
     }
 
+    @Test fun knowsWhenTheNextOneComes() {
+        val everyNight = mapOf("night" to Focus.Plan(true, 1350, 390, (1..7).toSet()))
+        assertEquals(at("2026-12-22T22:30"), Focus.next(everyNight, at("2026-12-22T12:00")))
+        assertEquals(at("2026-12-23T06:30"), Focus.next(everyNight, at("2026-12-22T22:30")))
+        assertEquals(at("2026-12-22T06:30"), Focus.next(everyNight, at("2026-12-22T03:00")))
+        // From Friday evening to Monday morning nothing happens.
+        val work = mapOf("work" to Focus.Plan(true, 540, 1020, (1..5).toSet()))
+        assertEquals(at("2026-12-28T09:00"), Focus.next(work, at("2026-12-25T17:00")))
+        // Night has begun by the time work ends, so that is no change.
+        val both = mapOf("work" to Focus.Plan(true, 540, 1380, (1..7).toSet()), "night" to Focus.Plan(true, 1320, 360, (1..7).toSet()))
+        assertEquals(at("2026-12-23T06:00"), Focus.next(both, at("2026-12-22T22:30")))
+        assertNull(Focus.next(everyNight.mapValues { it.value.copy(on = false) }, at("2026-12-22T12:00")))
+        assertNull("always the same", Focus.next(mapOf("night" to Focus.Plan(true, 0, 0, (1..7).toSet())), at("2026-12-22T12:00")))
+    }
+
     @Test fun plansSurviveSavingAndNonsense() {
         val p = Focus.Plan(true, 60, 120, setOf(2, 4))
         assertEquals(p, Focus.plans(JSONObject().put("night", JSONObject(p.toJson().toString())))["night"])

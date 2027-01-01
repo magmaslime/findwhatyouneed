@@ -9,79 +9,95 @@ import java.util.Locale
 
 // The menus of the home screen, and the small questions they ask.
 
-/** What can be done with something that is held. */
+/** What waits in something that is held, and what can be done with it. */
 fun HomeActivity.itemMenu(h: Held) {
     val item = h.item
     val from = h.from
     val app = item.app?.let { apps[it] }
-    val list = mutableListOf<Choice>()
-    fun offer(text: String, icon: Int, danger: Boolean = false, action: () -> Unit) { list += Choice(text, icon, danger, action) }
+    val rows = mutableListOf<Choice>()
+    val tools = mutableListOf<Choice>()
+    fun row(text: String, icon: Int, action: () -> Unit) { rows += Choice(text, icon, action = action) }
+    fun tool(text: String, short: String, icon: Int, danger: Boolean = false, action: () -> Unit) { tools += Choice(text, icon, short, danger, action) }
     if (app != null) {
-        apps.shortcuts(app).forEach { (name, start) -> offer(name, R.drawable.ic_apps, action = start) }
-        if (from is Place.Cell) offer("Rename", R.drawable.ic_edit) { rename(item) }
         if (from == Place.New) {
-            offer("Add to Home Screen", R.drawable.ic_plus) { allApps.close(); add(item) }
-            if (h.suggested) offer("Don’t Suggest", R.drawable.ic_hide) { store.unsuggested += app.id; blocks.refresh() }
-            else offer("Hide App", R.drawable.ic_hide) {
+            tool("Add to Home Screen", "Add", R.drawable.ic_plus) { allApps.close(); add(item) }
+            if (h.suggested) tool("Don’t Suggest", "Don’t suggest", R.drawable.ic_hide) { store.unsuggested += app.id; blocks.refresh() }
+            else tool("Hide App", "Hide", R.drawable.ic_hide) {
                 store.hidden += app.id
                 allApps.changed()
                 blocks.refresh()
                 toast("Hidden. Bring it back in Settings.")
             }
         }
-        offer("App Info", R.drawable.ic_info) { apps.details(app) }
+        tool("App Info", "Info", R.drawable.ic_info) { apps.details(app) }
+        if (from is Place.Cell) tool("Rename", "Rename", R.drawable.ic_edit) { rename(item) }
     }
     if (from is Place.Cell) {
         when (item.type) {
             "folder" -> {
-                offer("Rename Folder", R.drawable.ic_edit) {
-                    views.getOrNull(from.page)?.let { openFolder(item, it.frame(from.index).anchor) }
-                    folder?.rename()
-                }
-                if (item.w >= 2 && item.h >= 2) offer("Small Folder", R.drawable.ic_apps) { sizeFolder(from, 1) }
-                else offer("Big Folder", R.drawable.ic_widgets) { sizeFolder(from, 2) }
+                tool("Rename Folder", "Rename", R.drawable.ic_edit) { unfold(from); folder?.rename() }
+                if (item.w >= 2 && item.h >= 2) tool("Small Folder", "Smaller", R.drawable.ic_resize) { sizeFolder(from, 1) }
+                else tool("Big Folder", "Bigger", R.drawable.ic_resize) { sizeFolder(from, 2) }
             }
-            "stack" -> offer("Edit Stack", R.drawable.ic_edit) { editStack(item) }
+            "stack" -> row("Edit Stack", R.drawable.ic_widgets) { editStack(item) }
             "photo" -> {
                 fun tile() = views.getOrNull(from.page)?.frame(from.index)?.anchor as? PhotoTile
                 tile()?.turn?.let { uri ->
-                    offer("Next Photo", R.drawable.ic_shuffle) { tile()?.next() }
-                    offer("Never Show This One", R.drawable.ic_hide) { Photos.never(this, uri); tile()?.next() }
+                    row("Next Photo", R.drawable.ic_shuffle) { tile()?.next() }
+                    row("Never Show This One", R.drawable.ic_hide) { Photos.never(this, uri); tile()?.next() }
                 }
-                offer("Choose Photos", R.drawable.ic_edit) { photoSheet(item) }
+                row("Choose Photos", R.drawable.ic_image) { photoSheet(item) }
             }
-            "countdown" -> offer("Change Date", R.drawable.ic_edit) { touched(item) }
+            "countdown" -> row("Change Date", R.drawable.ic_day) { touched(item) }
         }
-        if (app == null && item.type != "folder" && item.type != "shortcut") {
-            fun size(name: String, icon: Int, w: Int, h: Int) = Edit.resize(screen, from, item.w + w, item.h + h)?.let { offer(name, icon) { apply(it) } }
-            size("Wider", R.drawable.ic_wide, 1, 0)
-            size("Narrower", R.drawable.ic_wide, -1, 0)
-            size("Taller", R.drawable.ic_tall, 0, 1)
-            size("Shorter", R.drawable.ic_tall, 0, -1)
-        }
+        if (Stretch.can(item) && item.type != "folder") tool("Resize", "Resize", R.drawable.ic_resize) { stretch.hint(item) }
     }
     if (from != Place.New) {
         val inside = from is Place.InFolder
-        if (!editing) offer(if (inside) "Edit Folder" else "Edit Home Screen", R.drawable.ic_apps) { edit(true) }
-        offer(if (inside) "Remove from Folder" else "Remove from Home Screen", R.drawable.ic_remove, danger = true) { remove(from) }
+        if (!editing) tool(if (inside) "Edit Folder" else "Edit Home Screen", "Edit", R.drawable.ic_apps) { edit(true) }
+        tool(if (inside) "Remove from Folder" else "Remove from Home Screen", "Remove", R.drawable.ic_remove) { remove(from) }
     }
-    if (app != null && apps.removable(app)) offer("Uninstall", R.drawable.ic_trash, danger = true) { apps.uninstall(app) }
-    pop(h.rect, h.picture, list)
+    if (app != null && apps.removable(app)) tool("Uninstall", "Uninstall", R.drawable.ic_trash, danger = true) { apps.uninstall(app) }
+
+    val within = if (item.type == "folder") item.apps.mapNotNull { apps[it] } else listOfNotNull(app)
+    val messages = if (editing) emptyList() else Badges.messages(within.map { it.component.packageName }.distinct())
+    val quick = if (editing || app == null) emptyList() else apps.shortcuts(app)
+    // Whatever opens in front of the home screen is dark, so there the menu is as well.
+    val panes = Panes(this, if (folder == null && allApps.spring.target == 0f) glass else Glass.DARK)
+    pop(h.rect, h.picture, panes.glass, listOfNotNull(
+        if (messages.isEmpty()) null else panes.inbox(messages, mixed = within.size > 1) { if (app != null) launch(app) else (from as? Place.Cell)?.let { unfold(it) } },
+        if (quick.isEmpty()) null else panes.quick(quick),
+        if (rows.isEmpty()) null else panes.rows(rows),
+        panes.tools(tools),
+    ))
+}
+
+/** What menus on the home screen are made of. */
+private val HomeActivity.glass get() = if (paper.darkInk) Glass.LIGHT else Glass.DARK
+
+private fun HomeActivity.unfold(at: Place.Cell) {
+    val item = screen[at] ?: return
+    views.getOrNull(at.page)?.let { openFolder(item, it.frame(at.index).anchor) }
 }
 
 /** What the ••• of edit mode offers. */
-fun HomeActivity.moreMenu(from: View) = pop(
-    from.inWindow(), null,
-    listOf(
-        Choice("Ask Claude", R.drawable.ic_ask) { ask() },
-        Choice("Focus", R.drawable.ic_night) { focusSheet() },
-        Choice("Fit Wallpaper", R.drawable.ic_image) { paper.choose() },
-        Choice("Live Wallpaper", R.drawable.ic_live) { paper.choose(live = true) },
-        Choice("Change Wallpaper", R.drawable.ic_image) { startSafely(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
-        Choice("Paste a Layout", R.drawable.ic_paste) { paste() },
-        Choice("Settings", R.drawable.ic_settings) { settings() },
-    ),
-)
+fun HomeActivity.moreMenu(from: View) = Panes(this, glass).let { panes ->
+    pop(from.inWindow(), null, panes.glass, listOf(
+        panes.rows(listOf(
+            Choice("Ask Claude", R.drawable.ic_ask) { ask() },
+            Choice("Focus", R.drawable.ic_night) { focusSheet() },
+        )),
+        panes.rows(listOf(
+            Choice("Fit Wallpaper", R.drawable.ic_image) { paper.choose() },
+            Choice("Live Wallpaper", R.drawable.ic_live) { paper.choose(live = true) },
+            Choice("Change Wallpaper", R.drawable.ic_shuffle) { startSafely(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
+        )),
+        panes.rows(listOf(
+            Choice("Paste a Layout", R.drawable.ic_paste) { paste() },
+            Choice("Settings", R.drawable.ic_settings) { settings() },
+        )),
+    ))
+}
 
 private fun HomeActivity.rename(item: Item) = question("Rename", "Save", field = { setText(item.text ?: apps[item.app!!]?.label); selectAll() }) {
     replace(item, item.copy(text = it.ifEmpty { null }))

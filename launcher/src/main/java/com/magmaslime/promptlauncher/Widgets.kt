@@ -377,21 +377,22 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
         card(canvas, Color.WHITE)
         if (n != null) inside(canvas) { Sky.air(canvas, paint, width.toFloat(), height.toFloat(), n) }
         contentDescription = if (n == null) "Weather" else "${n.city}, ${n.degrees}° ${n.words}"
-        if (n != null && width > height * 1.2f) return wide(canvas, n)
-        val s = minOf(width, height).toFloat()
+        if (n != null && width > height * 1.2f && height < 200 * unit) return wide(canvas, n)
+        // A large one shows more days instead of larger words.
+        val s = minOf(width.toFloat(), height.toFloat(), 180 * unit)
         if (n != null && s < 110 * unit) {
-            Sky.draw(canvas, n.code, n.day, s * 0.5f, s * 0.36f, s * 0.46f)
-            canvas.drawText("${n.degrees}°", s * 0.53f, s * 0.86f, paint.lettering(s * 0.27f, Color.WHITE, align = Paint.Align.CENTER))
+            val x = width / 2f
+            val y = (height - s) / 2
+            Sky.draw(canvas, n.code, n.day, x, y + s * 0.36f, s * 0.46f)
+            canvas.drawText("${n.degrees}°", x + s * 0.03f, y + s * 0.86f, paint.lettering(s * 0.27f, Color.WHITE, align = Paint.Align.CENTER))
             return
         }
-        fun text(words: String, size: Float, y: Float, face: Typeface = Face.medium) {
-            paint.lettering(s * size, Color.WHITE, face)
-            val w = paint.measureText(words)
-            if (w > s * 0.8f) paint.textSize *= s * 0.8f / w
-            canvas.drawText(words, s * 0.11f, s * y, paint)
-        }
+        val left = s * 0.11f
+        val right = width - left
+        fun text(words: String, size: Float, y: Float, face: Typeface = Face.medium) =
+            canvas.drawText(words, left, s * y, paint.lettering(s * size, Color.WHITE, face).snug(words, right - left))
         text(n?.city ?: Weather.city(context).ifEmpty { "Weather" }, 0.095f, 0.2f)
-        if (n?.here == true) Sky.arrow(canvas, s * 0.11f + paint.measureText(n.city) + s * 0.07f, s * 0.168f, s * 0.065f, Color.WHITE)
+        if (n?.here == true) Sky.arrow(canvas, left + paint.measureText(n.city) + s * 0.07f, s * 0.168f, s * 0.065f, Color.WHITE)
         text(if (n == null) "–" else "${n.degrees}°", 0.3f, 0.49f, Face.light)
         if (n == null) {
             if (!Weather.busy) text("Tap for the weather", 0.08f, 0.87f)
@@ -399,14 +400,14 @@ class WeatherTile(context: Context) : Tile(context, 600_000) {
         }
         text(n.words, 0.085f, 0.77f)
         text(range(n), 0.085f, 0.88f)
-        Sky.draw(canvas, n.code, n.day, s * 0.76f, s * 0.42f, s * 0.28f)
+        Sky.draw(canvas, n.code, n.day, width - s * 0.24f, s * 0.42f, s * 0.28f)
         // A tall one has the coming days in what is left below.
         val row = 27 * unit
         n.days.take(((height - s) / row).toInt()).forEachIndexed { i, d ->
             val y = s + row * (i + 0.25f)
-            canvas.drawText(d.name, s * 0.11f, y + 4.5f * unit, paint.lettering(13 * unit, Color.WHITE))
-            Sky.draw(canvas, d.code, true, s * 0.5f, y, 23 * unit)
-            both(canvas, d, y + 4.5f * unit, 13 * unit) { s * 0.89f - it }
+            canvas.drawText(d.name, left, y + 4.5f * unit, paint.lettering(13 * unit, Color.WHITE))
+            Sky.draw(canvas, d.code, true, width / 2f, y, 23 * unit)
+            both(canvas, d, y + 4.5f * unit, 13 * unit) { right - it }
         }
     }
 

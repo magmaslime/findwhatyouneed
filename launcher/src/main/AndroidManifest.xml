@@ -97,7 +97,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Counts notifications for the red badges, once the user allows it -->
+        <!-- Once the user allows it: counts notifications for the red badges, shows new messages when an app is held, and controls the music -->
         <service
             android:name=".Badges"
             android:exported="true"
@@ -121,6 +121,11 @@
                 android:name="android.service.wallpaper"
                 android:resource="@xml/live" />
         </service>
+
+        <!-- Only Android calls it, when Night begins or ends: changes the picture on the lock screen if that is to match -->
+        <receiver
+            android:name=".LockScreenTime"
+            android:exported="false" />
 
         <!-- The lock gesture, the first way: may lock the screen once the user allows it, and nothing else -->
         <receiver

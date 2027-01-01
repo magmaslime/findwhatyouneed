@@ -42,12 +42,19 @@ class HostedWidgets(private val activity: Activity, private val onReady: (Item) 
         val made = if (info == null) null else views[id] ?: quietly { host.createView(activity.applicationContext, id, info) }
         if (made == null) return activity.words("This widget is no longer available", 14f, 0xB3FFFFFF.toInt()).apply { gravity = Gravity.CENTER }
         (made.parent as? ViewGroup)?.removeView(made)
-        if (views.put(id, made) == null) made.addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
-            if (r - l != or - ol || b - t != ob - ot) {
-                val w = ((r - l) / v.unit).toInt()
-                val h = ((b - t) / v.unit).toInt()
+        if (views.put(id, made) == null) {
+            val tell = Runnable {
+                val w = (made.width / made.unit).toInt()
+                val h = (made.height / made.unit).toInt()
                 @Suppress("DEPRECATION")
-                v.post { quietly { made.updateAppWidgetSize(null, w, h, w, h) } }
+                quietly { made.updateAppWidgetSize(null, w, h, w, h) }
+            }
+            made.addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
+                if (r - l != or - ol || b - t != ob - ot) {
+                    v.removeCallbacks(tell)
+                    // While it is pulled by its corner the size changes all the time. The other app only needs the last one.
+                    v.postDelayed(tell, if (or == ol) 0 else 200)
+                }
             }
         }
         return made

@@ -200,12 +200,13 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
             return shown
         }
 
+        val week = WeekFields.of(Locale.getDefault()).firstDayOfWeek
+        val first = today.withDayOfMonth(1)
+        val lead = ((first.dayOfWeek.value - week.value) + 7) % 7
+        val rows = (lead + today.lengthOfMonth() + 6) / 7
+
         /** The whole month, with today filled in and a dot under days that have events. */
         fun month(x: Float, y: Float, across: Float, bottom: Float) {
-            val week = WeekFields.of(Locale.getDefault()).firstDayOfWeek
-            val first = today.withDayOfMonth(1)
-            val lead = ((first.dayOfWeek.value - week.value) + 7) % 7
-            val rows = (lead + today.lengthOfMonth() + 6) / 7
             val col = across / 7
             val row = (bottom - y) / (rows + 1)
             paint.lettering(11 * u, p.faint, align = Paint.Align.CENTER)
@@ -260,7 +261,8 @@ class CalendarTile(context: Context, private val colour: Int) : Tile(context, 60
             h > w * 1.4f || w > 260 * unit -> {
                 text(weekday, pad, pad + 11 * u, 14f, accent, w - 2 * pad)
                 title(date, pad + 37 * u, 24f)
-                val half = pad + 50 * u + (h - 2 * pad - 50 * u) * 0.52f
+                // Some months take six weeks. Rather no events than lines that run into each other.
+                val half = maxOf(pad + 50 * u + (h - 2 * pad - 50 * u) * 0.52f, minOf(pad + 48 * u + 14 * u * (rows + 1), h - pad * 0.7f))
                 month(pad, pad + 48 * u, w - 2 * pad, half)
                 list(pad, half + 12 * u, w - 2 * pad, h - pad * 0.8f)
             }

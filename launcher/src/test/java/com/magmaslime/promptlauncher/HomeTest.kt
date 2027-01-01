@@ -172,13 +172,19 @@ abstract class HomeTest {
 
     protected var backdrop: Int? = null
 
-    protected fun shot(name: String) {
+    /** Saves a picture to look at, if that is wanted. */
+    protected fun keep(name: String, b: Bitmap) {
         val folder = System.getenv("SCREENSHOTS") ?: return
+        File(folder, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    protected fun shot(name: String) {
+        if (System.getenv("SCREENSHOTS") == null) return
         val b = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
         c.drawColor(backdrop ?: if (System.getenv("PALE") == null) 0xFF3D5A66.toInt() else 0xFFC0C0C0.toInt()) // stands in for the wallpaper
         window.draw(c)
-        (withShadows() ?: b).let { p -> File(folder, "$name.png").outputStream().use { p.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        keep(name, withShadows() ?: b)
     }
 
     /** Draws the way a phone does, on the graphics chip's path, which is the only one that has shadows. Null if this computer can't. */
@@ -210,7 +216,7 @@ abstract class HomeTest {
         null
     }
 
-    protected fun touch(x1: Float, y1: Float, x2: Float = x1, y2: Float = y1, hold: Long = 0) {
+    protected fun touch(x1: Float, y1: Float, x2: Float = x1, y2: Float = y1, hold: Long = 0, steps: Int = 8) {
         val t = SystemClock.uptimeMillis()
         fun send(action: Int, x: Float, y: Float) {
             val e = MotionEvent.obtain(t, SystemClock.uptimeMillis(), action, x, y, 0)
@@ -219,8 +225,8 @@ abstract class HomeTest {
         }
         send(MotionEvent.ACTION_DOWN, x1, y1)
         if (hold > 0) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(hold))
-        if (x1 != x2 || y1 != y2) for (i in 1..8) {
-            send(MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * i / 8, y1 + (y2 - y1) * i / 8)
+        if (x1 != x2 || y1 != y2) for (i in 1..steps) {
+            send(MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
         }
         send(MotionEvent.ACTION_UP, x2, y2)
@@ -249,7 +255,11 @@ abstract class HomeTest {
         app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", json))
         more("Paste a Layout")
         press("Done")
-        // Colours fade into each other only while they are drawn, which nothing does here.
+        fade()
+    }
+
+    /** Colours fade into each other only while they are drawn, which nothing does here. */
+    protected fun fade() {
         window.draw(Canvas(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)))
         settle()
     }
@@ -402,6 +412,20 @@ abstract class HomeTest {
             """"is_day":${row(times.map { if (it.hour in 7..16) 1 else 0 })},"precipitation_probability":${row(times.indices.map { if (falls(it)) chance else 5 })}},""" +
             """"daily_units":{"time":"iso8601","weather_code":"wmo code","temperature_2m_max":"°C","temperature_2m_min":"°C","precipitation_probability_max":"%"},""" +
             """"daily":{"time":${row(days.map { "\"$it\"" })},"weather_code":[$code,0,2,3,61,71,95],"temperature_2m_max":[11.2,12.0,10.4,9.1,8.0,5.2,7.0],"temperature_2m_min":[2.6,3.0,2.2,1.4,-1.0,-3.6,0.4],"precipitation_probability_max":[${if (wet.isEmpty()) 5 else chance},0,10,20,80,60,null]}}"""
+    }
+
+    /** A calm first page, and the apps people write with in the dock. */
+    protected fun tidy(ink: String = "auto") {
+        store().save(Layout(
+            Theme(background = "#00000000", iconShape = "rounded", text = ink),
+            listOf(Page(4, 7, listOf(
+                Item("hero", 0, 0, 4, 2), Item("music", 0, 2, 4, 1), Item("folder", 0, 4, 1, 1, text = "Talk", apps = listOf("app.mail", "app.chat", "app.notes")),
+                Item("app", 1, 4, 1, 1, app = "app.maps"), Item("photo", 2, 3, 2, 2),
+            ))),
+            listOf("app.phone", "app.chat", "app.browser", "app.camera"), mapOf("swipeUp" to "drawer"),
+        ), null)
+        controller.destroy()
+        launch()
     }
 
     protected fun relaunchCalm() {

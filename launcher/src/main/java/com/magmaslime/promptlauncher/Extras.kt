@@ -42,16 +42,17 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
         val p = Palette.of(context)
         val allowed = Agenda.allowed(context)
         val now = LocalDateTime.now()
-        val lines = Agenda.coming(Agenda.events, now).take(2).map { (d, e) -> "${e.title}, ${Agenda.time(context, d, e, now)}" }
+        val lines = Agenda.coming(Agenda.events, now).map { (d, e) -> "${e.title}, ${Agenda.time(context, d, e, now)}" }
         val h = height.toFloat()
         card(canvas, p.card, p.low)
         // A low one has room for two lines.
         val low = h < 125 * unit
         val pad = minOf(16 * unit, width * 0.1f)
-        fun line(words: String, part: Float, size: Float, colour: Int, face: Typeface = Face.medium, whole: Boolean = false) {
-            paint.lettering(minOf(size * unit, h * size / (if (low) 84 else 170)), colour, face)
+        val u = minOf(unit, h / (if (low) 84 else 170))
+        fun line(words: String, y: Float, size: Float, colour: Int, face: Typeface = Face.medium, whole: Boolean = false) {
+            paint.lettering(size * u, colour, face)
             if (whole) paint.snug(words, width - 2 * pad)
-            canvas.fit(words, pad, h * part, width - 2 * pad, paint)
+            canvas.fit(words, pad, y, width - 2 * pad, paint)
         }
         val hello = when (now.hour) {
             in 5..11 -> "Good morning"
@@ -63,14 +64,16 @@ class BriefCard(context: Context) : Tile(context, 60_000) {
         val sky = Weather.now?.let { "${it.degrees}° ${it.words}. ${it.rain(context) ?: "High of ${it.high}°"}" }.orEmpty()
         contentDescription = "Brief"
         if (low) {
-            line(hello, 0.42f, 20f, p.text, whole = true)
-            line(if (lines.isEmpty() && allowed && sky.isNotEmpty()) sky else first, 0.74f, 14f, p.faint)
+            line(hello, h * 0.42f, 20f, p.text, whole = true)
+            line(if (lines.isEmpty() && allowed && sky.isNotEmpty()) sky else first, h * 0.74f, 14f, p.faint)
             return
         }
-        line(hello, 0.27f, 25f, p.text, whole = true)
-        line(first, 0.5f, 16f, p.text)
-        line(lines.getOrNull(1) ?: if (allowed) "" else "Your next events appear here", 0.65f, 14f, p.faint, Face.regular)
-        line(sky, 0.86f, 14f, p.faint)
+        line(hello, 46 * u, 25f, p.text, whole = true)
+        line(first, 85 * u, 16f, p.text)
+        val foot = h - 24 * u
+        val more = if (allowed) lines.drop(1) else listOf("Your next events appear here")
+        more.take(((foot - 111 * u) / (25 * u)).toInt()).forEachIndexed { i, words -> line(words, (111 + 25 * i) * u, 14f, p.faint, Face.regular) }
+        line(sky, foot, 14f, p.faint)
     }
 }
 

@@ -54,6 +54,8 @@ fun HomeActivity.settings() {
         val paints = listOf("" to "Normal", "grey" to "Grey", "#FF6EA8FF" to "Blue", "#FFFF8FB8" to "Pink", "#FF7FE0A2" to "Green", "#FFFFB860" to "Orange", "#FFC3A0FF" to "Purple")
         choice("Icon colour", paints, t.tint ?: if (t.grayscale) "grey" else "") { theme(t.copy(grayscale = it == "grey", tint = it.takeIf { c -> c.startsWith("#") })) }
         rows.link("Fit wallpaper", note = "Places your picture in the empty space on the first page.") { paper.choose() }
+        val matches = LockScreen.on(this)
+        rows.link("Lock screen", if (matches) "Matches home" else "", if (matches) "Turns dark with it, too." else "Can show the same picture, and turn dark with it.") { askForLockScreen { fill() } }
         val packs = IconPack.installed(this)
         if (packs.isEmpty()) rows.link("Icon pack", "None") { toast("No icon pack is installed. You can get them from the Play Store.") }
         else choice("Icon pack", listOf("" to "None") + packs, store.iconPack.takeIf { p -> packs.any { it.first == p } }.orEmpty()) {
@@ -68,7 +70,7 @@ fun HomeActivity.settings() {
         rows.section("Smart")
         rows.link("Focus", Focus.name(store.mode), "Other screens for work and for the night.") { focusSheet() }
         rows.toggle("Learn from all app use", usage.hasAccess(), "Better suggestions. This is never sent anywhere.") { allow(Settings.ACTION_USAGE_ACCESS_SETTINGS) }
-        rows.toggle("Badges and music", Badges.allowed(this), "Red numbers on icons, and controls for what is playing. Nothing is sent anywhere.") {
+        rows.toggle("Badges, messages and music", Badges.allowed(this), "Red numbers on icons, new messages when you hold an app, and controls for what is playing. Nothing is sent anywhere.") {
             allow(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         }
         if (store.unsuggested.isNotEmpty()) rows.link("Suggest everything again", "${store.unsuggested.size}") { store.unsuggested = emptySet(); blocks.refresh(); fill() }
@@ -132,6 +134,32 @@ fun HomeActivity.askHowToLock() {
         .setPositiveButton("Go black first") { _, _ -> use(Lock.DARK) }
         .setNeutralButton("Lock at once") { _, _ -> use(Lock.NOW) }
         .setNegativeButton("Cancel", null).show()
+}
+
+/** What an app can do for the lock screen. [done] is called once that has changed. */
+fun HomeActivity.askForLockScreen(done: () -> Unit) {
+    val on = LockScreen.on(this)
+    val live = Live.on(this)
+    val ask = AlertDialog.Builder(this).setTitle("Lock screen")
+        .setMessage("Android lets an app change only the picture there, not the clock or the buttons.\n\n" +
+            (if (on) "It now has the same picture as your home screen, and turns dark with it."
+            else "Match home: the same picture as your home screen. It turns dark with it too. This replaces the picture you have there now.") +
+            if (live) "\n\nLive: your wallpaper moves there too, if your phone allows that. Android’s own page opens; choose the lock screen there." else "")
+        .setNegativeButton("Cancel", null)
+    if (on) ask.setPositiveButton("Stop matching") { _, _ -> LockScreen.stop(this); done() }
+    else ask.setPositiveButton("Match home") { _, _ ->
+        LockScreen.start(this) { fits ->
+            if (fits) toast("Your lock screen matches now") else if (LockScreen.possible(this)) toast("This phone didn’t allow changing the lock screen") else {
+                toast("Pick your wallpaper once more. Android doesn’t show it to apps")
+                pickPicture(Request.WALLPAPER)
+            }
+            done()
+        }
+    }
+    if (live) ask.setNeutralButton("Live") { _, _ ->
+        if (!startSafely(Live.preview(this))) toast("This phone doesn’t offer live wallpapers")
+    }
+    ask.show()
 }
 
 /** Which screen shows, and when the others come on by themselves. */

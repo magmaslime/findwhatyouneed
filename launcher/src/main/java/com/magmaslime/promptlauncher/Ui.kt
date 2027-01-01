@@ -28,6 +28,7 @@ import java.time.ZoneId
 import java.util.Collections
 import java.util.Date
 import java.util.WeakHashMap
+import kotlin.math.roundToInt
 
 // What every screen of the launcher is put together from.
 
@@ -78,6 +79,13 @@ fun View.inWindow(): RectF {
     val p = IntArray(2)
     getLocationInWindow(p)
     return RectF(p[0].toFloat(), p[1].toFloat(), p[0] + width * scaleX, p[1] + height * scaleY)
+}
+
+/** What is seen where [front] covers [back]. */
+fun over(front: Int, back: Int): Int {
+    val a = Color.alpha(front) / 255f
+    fun mix(part: (Int) -> Int) = (part(front) * a + part(back) * (1 - a)).roundToInt()
+    return Color.rgb(mix(Color::red), mix(Color::green), mix(Color::blue))
 }
 
 /** Views that draw something which can change at any time. They don't have to say when they go. */

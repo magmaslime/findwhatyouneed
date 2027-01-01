@@ -15,16 +15,27 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.View
 
-/** Counts waiting notifications per app for the red badges. Only counts are kept, never what they say. */
+/** Counts waiting notifications per app for the red badges. What they say is only read for the menu of an app that is held, and never kept. */
 class Badges : NotificationListenerService() {
-    override fun onListenerConnected() = count()
-    override fun onListenerDisconnected() = show(emptyMap())
+    override fun onListenerConnected() {
+        listener = this
+        count()
+    }
+
+    override fun onListenerDisconnected() = gone()
     override fun onNotificationPosted(n: StatusBarNotification) = later()
     override fun onNotificationRemoved(n: StatusBarNotification) = later()
     override fun onDestroy() {
         if (again === counting) again = null
         main.removeCallbacks(counting)
+        gone()
         super.onDestroy()
+    }
+
+    private fun gone() {
+        if (listener !== this) return
+        listener = null
+        show(emptyMap())
     }
 
     private val counting = Runnable { count() }
@@ -43,7 +54,7 @@ class Badges : NotificationListenerService() {
             activeNotifications.orEmpty().filter {
                 val hidden = currentRanking.getRanking(it.key, ranking) && !ranking.canShowBadge()
                 !hidden && !it.isOngoing && it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
-            }.groupingBy { it.packageName }.eachCount()
+            }.groupBy({ it.packageName }, { it.key })
         } catch (_: Exception) {
             return
         }
@@ -51,7 +62,8 @@ class Badges : NotificationListenerService() {
     }
 
     companion object {
-        private var counts: Map<String, Int> = emptyMap()
+        /** Android's names for the notifications of each app. */
+        private var waiting: Map<String, List<String>> = emptyMap()
         private val views = Watchers()
         private val main = Handler(Looper.getMainLooper())
 
@@ -63,12 +75,30 @@ class Badges : NotificationListenerService() {
             }
         private var again: Runnable? = null
 
-        fun show(new: Map<String, Int>) {
+        /** While Android lets it listen. */
+        private var listener: Badges? = null
+
+        fun show(new: Map<String, List<String>>) {
             main.post {
-                if (new == counts) return@post
-                counts = new
+                if (new == waiting) return@post
+                waiting = new
                 views.redraw()
             }
+        }
+
+        /** What the notifications of [packages] say, the newest first. */
+        fun messages(packages: List<String>): List<Message> {
+            val keys = packages.flatMap { waiting[it].orEmpty() }.ifEmpty { return emptyList() }
+            return try {
+                listener?.getActiveNotifications(keys.toTypedArray()).orEmpty().map { Message(it) }.filter { it.title.isNotEmpty() || it.text.isNotEmpty() }.sortedByDescending { it.time }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        /** Takes one off the phone's list. */
+        fun clear(key: String) {
+            try { listener?.cancelNotification(key) } catch (_: Exception) { }
         }
 
         fun allowed(context: Context) = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
@@ -77,7 +107,7 @@ class Badges : NotificationListenerService() {
         /** Draws a badge on [view]'s corner whenever one of [packages] has something waiting. */
         fun attach(view: View, packages: List<String>) {
             views.add(view)
-            view.foreground = Dot(view.unit) { packages.sumOf { counts[it] ?: 0 } }
+            view.foreground = Dot(view.unit) { packages.sumOf { waiting[it]?.size ?: 0 } }
         }
     }
 

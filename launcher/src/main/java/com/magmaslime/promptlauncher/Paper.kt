@@ -14,39 +14,62 @@ import kotlin.concurrent.thread
 
 /** The wallpaper: what can be read on it, and putting another one there. */
 class Paper(private val home: HomeActivity) {
-    /** Dark writing suits it. */
+    /** Its main colour, which our own live wallpaper is sure to have all around the cats. Of other pictures it says less. */
+    private var colour = Color.BLACK
+    private var sure = false
+
+    /** Dark writing suits it, with the theme's own colours over it. */
     private var light = false
 
-    /** It is so bright that white writing would vanish on it, even if white was chosen. Only known of the live wallpaper. */
-    private var glare = false
-    private val suited get() = home.screen.theme.text.let { it == "auto" || (glare && Color.luminance(Color.parseColor(it)) > 0.6f) }
+    /** The writing is black or white, whichever suits it: if the theme says so, or if its own colour could hardly be read. */
+    private var suited = false
 
-    /** Whether the writing on it is dark now. */
-    val darkInk get() = light && suited
+    /** Whether the writing on it is dark now, whoever decided that. */
+    var darkInk = false
+        private set
 
     /** The theme with an actual colour in place of "auto". */
-    fun theme(): Theme = home.screen.theme.let { if (suited) it.copy(text = if (light) "#1C1C1E" else "#FFFFFF") else it }
+    fun theme(): Theme {
+        weigh()
+        return home.screen.theme.let { if (suited) it.copy(text = if (light) "#1C1C1E" else "#FFFFFF") else it }
+    }
 
     /** Looks at the wallpaper again. True if the home screen has to be drawn anew for it. */
     fun look(): Boolean {
-        val was = light to glare
-        val live = if (Live.on(home)) Live.back(home)?.let { Color.luminance(it) } else null
-        glare = live != null && live > 0.7f
-        light = if (live != null) live > 0.35f else still()
-        whiteBehind = glare
-        return was != (light to glare)
+        val was = listOf(light, suited, whiteBehind)
+        val live = if (Live.on(home)) Live.back(home) else null
+        sure = live != null
+        colour = live ?: still()
+        weigh()
+        return was != listOf(light, suited, whiteBehind)
     }
 
-    /** Whether an ordinary picture is light, as far as Android says. */
-    private fun still(): Boolean {
-        if (Build.VERSION.SDK_INT < 27) return false
+    /** Works out how bright it is behind the writing, where the theme's colours may hide much of the wallpaper. */
+    private fun weigh() {
+        val t = home.screen.theme
+        val front = t.veil
+        val bright = front.map { Color.luminance(over(it, colour)) }.average().toFloat()
+        val known = sure || front.all { Color.alpha(it) > 220 }
+        light = bright > 0.35f
+        whiteBehind = known && bright > 0.7f
+        val ink = if (t.text == "auto") null else Color.luminance(Color.parseColor(t.text))
+        suited = ink == null || (known && contrast(ink, bright) < 1.7f)
+        darkInk = if (suited) light else ink!! < 0.2f
+    }
+
+    private fun contrast(a: Float, b: Float) = (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f)
+
+    /** The colour of an ordinary picture, as far as Android says. */
+    private fun still(): Int {
+        if (Build.VERSION.SDK_INT < 27) return Color.BLACK
         val c = try {
             WallpaperManager.getInstance(home).getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
         } catch (_: Exception) {
             null
-        } ?: return false
+        } ?: return Color.BLACK
+        // Android looks at the whole picture, and knows better than its one main colour whether dark writing can be read on it.
         val dark = Build.VERSION.SDK_INT >= 31 && c.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
-        return dark || c.primaryColor.luminance() > 0.35f
+        return if (dark && c.primaryColor.luminance() <= 0.35f) Color.LTGRAY else c.primaryColor.toArgb()
     }
 
     // ---- another picture
@@ -107,6 +130,7 @@ class Paper(private val home: HomeActivity) {
     private fun bringToLife(b: Bitmap) = thread {
         val done = try { Live.use(home, b); true } catch (_: Exception) { false }
         home.main.post {
+            LockScreen.match(home)
             when {
                 !done -> home.toast("The picture couldn’t be saved")
                 Live.on(home) -> {
@@ -123,12 +147,17 @@ class Paper(private val home: HomeActivity) {
         val done = try {
             val m = WallpaperManager.getInstance(home)
             m.suggestDesiredDimensions(b.width, b.height)
-            // The lock screen keeps its own picture.
-            m.setBitmap(b, null, false, WallpaperManager.FLAG_SYSTEM) != 0
+            // The lock screen keeps its own picture, unless it is told to match.
+            val id = m.setBitmap(b, null, false, WallpaperManager.FLAG_SYSTEM)
+            if (id != 0) LockScreen.remember(home, b)
+            id != 0
         } catch (_: Exception) {
             false
         }
-        home.main.post { home.toast(if (done) "Wallpaper set" else "The phone didn’t allow changing the wallpaper") }
+        home.main.post {
+            home.toast(if (done) "Wallpaper set" else "The phone didn’t allow changing the wallpaper")
+            LockScreen.match(home)
+        }
         // Its colours are worked out a moment later, and decide between black and white writing.
         home.main.postDelayed({ if (!home.isDestroyed && look()) home.render() }, 1500)
     }

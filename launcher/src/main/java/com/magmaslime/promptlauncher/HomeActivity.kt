@@ -93,6 +93,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     val paper = Paper(this)
     val carry = Carry(this)
+    val stretch = Stretch(this)
     val allApps = AllApps(this)
     var folder: OpenFolder? = null
         private set
@@ -156,8 +157,11 @@ class HomeActivity : Activity(), Blocks.Actions {
         paper.look()
         couldListen = Badges.allowed(this)
         render()
+        Veil.watch = recolour
         apps.watch(appChanges)
     }
+
+    private val recolour = { colour(glide = false) }
 
     /** The screen a new phone starts with. */
     fun fresh() = Preset.build(apps.names, apps.phone(), apps.favourites(), ranked)
@@ -186,6 +190,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         }
         rankAgain()
         clock.run()
+        Veil.used = true
+        Veil.look(this)
         if (!away) return
         away = false
         // Coming back from an app: the home screen settles into place.
@@ -227,9 +233,13 @@ class HomeActivity : Activity(), Blocks.Actions {
         // Out of sight, so whatever the app was opened from can go without ceremony.
         root.touching = false
         carry.cancel()
+        stretch.cancel()
         showing?.dismiss(atOnce = true)
         folder?.drop()
         allApps.leave()
+        Veil.used = false
+        Veil.look(this)
+        LockScreen.match(this)
     }
 
     /** The phone is short of memory while something else is in front: what can be built again goes. */
@@ -240,6 +250,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        if (Veil.watch === recolour) Veil.watch = null
         allApps.end()
         apps.unwatch(appChanges)
         springs.forEach { it.stop() }
@@ -347,6 +358,7 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     /** Builds the screen anew. With [glide], things that exist before and after travel to their new places, or from where they were [dropped]. */
     fun render(glide: Boolean = false, dropped: Map<String, RectF> = emptyMap()) {
+        stretch.drop()
         val before = if (glide) positions() + dropped else emptyMap()
         morph?.stop()
         page = page.coerceIn(0, screen.pages.lastIndex)
@@ -354,7 +366,7 @@ class HomeActivity : Activity(), Blocks.Actions {
         val ink = Color.parseColor(theme.text)
         blocks = Blocks(this, apps, theme, this, editing)
         apps.preload(theme.iconShape) { main.post(allApps.ahead) }
-        colour(theme, glide)
+        colour(glide)
 
         desk.removeAllViews()
         banner = if (editing || bannerClosed || isDefault()) null else homeBanner { bannerClosed = true; render(glide = true) }
@@ -372,14 +384,13 @@ class HomeActivity : Activity(), Blocks.Actions {
         placeHome()
     }
 
-    /** The colours over the wallpaper. When they change, one fades into the other. */
-    private fun colour(theme: Theme, glide: Boolean) {
-        val top = Color.parseColor(theme.background)
-        val now = listOf(top, theme.background2?.let { Color.parseColor(it) } ?: top)
+    /** The colours over the wallpaper, unless that has them itself already. When they change, one fades into the other. */
+    private fun colour(glide: Boolean) {
+        val now = screen.theme.veil.let { if (Veil.set(this, it, glide)) listOf(0, 0) else it }
         if (now == backdrop) return
         fun drawn(c: List<Int>) = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, c.toIntArray())
-        root.background = if (!glide || backdrop.isEmpty()) drawn(now)
-        else TransitionDrawable(arrayOf(drawn(backdrop), drawn(now))).apply { isCrossFadeEnabled = true; startTransition(450) }
+        root.background = if (glide && backdrop.isNotEmpty()) TransitionDrawable(arrayOf(drawn(backdrop), drawn(now))).apply { isCrossFadeEnabled = true; startTransition(450) }
+        else if (now.all { Color.alpha(it) == 0 }) null else drawn(now)
         backdrop = now
     }
 
@@ -582,12 +593,14 @@ class HomeActivity : Activity(), Blocks.Actions {
         val seen = if (desk.alpha > 0f) View.VISIBLE else View.INVISIBLE
         if (desk.visibility != seen) desk.visibility = seen
         // Status bar icons go dark on a light wallpaper, unless something dark covers it.
-        darkBars(paper.darkInk && maxOf(drawer, folder, menu * 0.7f) < 0.35f)
+        darkBars(paper.darkInk && maxOf(drawer, folder) < 0.35f)
         if (Build.VERSION.SDK_INT >= 31) {
             // The drawer covers what is behind it by itself. Blurring is the dearest thing on the screen, so it changes in steps.
             val r = (maxOf(folder, menu * 0.7f) * 11).roundToInt()
             if (r != blurred) desk.setRenderEffect(if (r == 0) null else (r * dp(2)).toFloat().let { RenderEffect.createBlurEffect(it, it, Shader.TileMode.CLAMP) })
             blurred = r
+            // Two steps at once for the wallpaper, because all of it has to be painted again.
+            Veil.blur((r + 1) / 2 * dp(4))
         }
     }
 
@@ -673,7 +686,8 @@ class HomeActivity : Activity(), Blocks.Actions {
         return o
     }
 
-    fun pop(anchor: RectF, picture: Bitmap?, choices: List<Choice>) { front(PopMenu(this, anchor, picture, insets, choices)) }
+    /** A menu of [glass] for what is at [anchor], with the most wanted of its [panes] first. */
+    fun pop(anchor: RectF, picture: Bitmap?, glass: Glass, panes: List<View>) { front(PopMenu(this, anchor, picture, insets, glass.dim, panes)) }
 
     /** With [done] it has a button that says so. */
     fun sheet(title: String, content: View, done: (() -> Unit)? = null) = front(Sheet(this, title, insets.bottom, content, done))

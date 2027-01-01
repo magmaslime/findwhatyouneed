@@ -5,6 +5,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -27,12 +28,16 @@ class PageView(context: Context, val page: Page, private val editing: Boolean, b
             addView(v)
             if (editing) {
                 v.addBadge()
+                if (Stretch.can(item)) v.addGrip(gripsLeft(item))
                 v.wiggle(1.7f / maxOf(item.w, item.h), i)
             }
         }
     }
 
     fun frame(i: Int) = getChildAt(i) as FrameLayout
+
+    /** Whether [i] is made larger by its lower left corner. At the right edge of the screen the other one has nowhere to go. */
+    fun gripsLeft(i: Item) = i.x > 0 && i.x + i.w == page.cols
 
     private fun edge(i: Int, count: Int, total: Int) = total * i / count
 
@@ -68,12 +73,13 @@ class PageView(context: Context, val page: Page, private val editing: Boolean, b
             val c = frame(i)
             c.layout(left, top, left + c.measuredWidth, top + c.measuredHeight)
             c.placeBadge()
+            c.placeGrip()
         }
     }
 
     override fun onDraw(canvas: Canvas) {
         val g = glow ?: return
-        paint.color = 0x4DFFFFFF
+        paint.color = if (whiteBehind) 0x1F000000 else 0x4DFFFFFF
         canvas.drawRoundRect(g, glowRadius, glowRadius, paint)
     }
 }
@@ -116,6 +122,62 @@ fun FrameLayout.placeBadge() {
 
 /** The middle of the badge in the window, or null while there is none. */
 fun FrameLayout.badgeCentre(): Pair<Float, Float>? = badge?.inWindow()?.let { it.centerX() to it.centerY() }
+
+/** The handle on the corner of what can be made larger or smaller: a piece of arc that follows the corner of the card. */
+@SuppressLint("ViewConstructor")
+private class Grip(context: Context, val onLeft: Boolean) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+
+    /** How round the card's corner is. */
+    var round = 0f
+
+    override fun onDraw(canvas: Canvas) {
+        if (onLeft) canvas.scale(-1f, 1f, width / 2f, 0f)
+        val corner = width * EDGE
+        for ((thick, colour) in listOf(7f to 0x59000000, 4.6f to 0xFFF5F5F7.toInt())) {
+            paint.strokeWidth = thick * unit
+            paint.color = colour
+            canvas.drawArc(corner - 2 * round, corner - 2 * round, corner, corner, 18f, 54f, false, paint)
+        }
+    }
+
+    companion object {
+        /** Where in it the card's corner is, as a part of its side. */
+        const val EDGE = 0.78f
+    }
+}
+
+private val FrameLayout.grip get() = (0 until childCount).map { getChildAt(it) }.firstNotNullOfOrNull { it as? Grip }
+
+fun FrameLayout.addGrip(onLeft: Boolean) = addView(Grip(context, onLeft).apply { translationZ = 30 * unit }, FrameLayout.LayoutParams(dp(42), dp(42)))
+
+/** Moves the grip onto the corner of the card. Call after layout. */
+fun FrameLayout.placeGrip() {
+    val grip = grip ?: return
+    val look = Outline()
+    val r = Rect()
+    anchor.outlineProvider?.getOutline(anchor, look)
+    // What has no card gets the corner one would have.
+    val card = look.getRect(r) && look.radius > 0
+    if (!card) r.set(0, 0, anchor.width, anchor.height)
+    grip.round = maxOf(if (card) look.radius else context.corner(minOf(r.width(), r.height()).toFloat()), 16 * unit)
+    if (anchor !== this) offsetDescendantRectToMyCoords(anchor, r)
+    grip.translationX = (if (grip.onLeft) r.left - grip.width * (1 - Grip.EDGE) else r.right - grip.width * Grip.EDGE) - grip.left
+    grip.translationY = r.bottom - grip.height * Grip.EDGE - grip.top
+    grip.invalidate()
+}
+
+/** The middle of the grip in the window, or null while there is none. */
+fun FrameLayout.gripCentre(): Pair<Float, Float>? = grip?.inWindow()?.let { it.centerX() to it.centerY() }
+
+/** Draws attention to the grip. */
+fun FrameLayout.pulseGrip() {
+    val g = grip ?: return
+    fun to(size: Float, left: Int) {
+        g.animate().scaleX(size).scaleY(size).setDuration(260).withEndAction { if (left > 0) to(if (size > 1) 1f else 1.5f, left - 1) }.start()
+    }
+    to(1.5f, 5)
+}
 
 /** The gentle shake that shows things can be moved. Runs only while the view is on screen. */
 fun View.wiggle(angle: Float, seed: Int) {

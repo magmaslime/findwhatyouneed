@@ -45,9 +45,9 @@ object Edit {
 
     /**
      * Puts [item] with its top left at [x],[y]. Whatever was there moves to where the item came from,
-     * or to the nearest gap.
+     * or to the nearest gap. If there is none it can't be done, unless things may [spill] over onto the next page.
      */
-    fun toCell(l: Layout, from: Place, item: Item, page: Int, x: Int, y: Int): Layout? {
+    fun toCell(l: Layout, from: Place, item: Item, page: Int, x: Int, y: Int, spill: Boolean = false): Layout? {
         val grid = l.pages[page].copy(items = emptyList())
         if (item.w > grid.cols || item.h > grid.rows) return null
         val put = item.copy(x = x.coerceIn(0, grid.cols - item.w), y = y.coerceIn(0, grid.rows - item.h))
@@ -59,12 +59,13 @@ object Edit {
         val moving = pushed.map { items[it]!! }
         pushed.forEach { items[it] = null }
         items += put
+        val left = mutableListOf<Item>()
         for (m in moving) {
             val now = grid.copy(items = items.filterNotNull())
-            val spot = old?.let { m.copy(x = it.x, y = it.y) }?.takeIf { now.fits(it) } ?: nearest(now, m) ?: return null
-            items += spot
+            val spot = old?.let { m.copy(x = it.x, y = it.y) }?.takeIf { now.fits(it) } ?: nearest(now, m)
+            if (spot != null) items += spot else if (spill) left += m else return null
         }
-        return d.done()
+        return left.fold(d.done()) { new: Layout?, m -> new?.let { add(it, m, page + 1) } }
     }
 
     private fun nearest(p: Page, item: Item): Item? {
@@ -130,10 +131,10 @@ object Edit {
         return null
     }
 
-    fun resize(l: Layout, at: Place.Cell, w: Int, h: Int): Layout? {
+    /** Gives an item another size. Its upper left corner stays where it is, or with [right] its upper right one. */
+    fun resize(l: Layout, at: Place.Cell, w: Int, h: Int, right: Boolean = false, spill: Boolean = false): Layout? {
         val item = l.pages[at.page].items[at.index]
-        if (w < 1 || h < 1) return null
-        return toCell(l, at, item.copy(w = w, h = h), at.page, item.x, item.y)
+        return toCell(l, at, item.copy(w = w, h = h), at.page, if (right) item.x + item.w - w else item.x, item.y, spill)
     }
 
     /** Makes a folder [side] wide and high where it is, or moves it to where that fits. */

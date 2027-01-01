@@ -35,6 +35,9 @@ class App(val id: String, val label: String, val info: LauncherActivityInfo) {
     val component: ComponentName get() = info.componentName
 }
 
+/** Something an app does when asked from outside, such as writing to one person. [picture] is not for the main thread. */
+class Quick(val name: String, val picture: () -> Bitmap?, val start: () -> Unit)
+
 class Apps(private val context: Context) {
     private val service = context.getSystemService(LauncherApps::class.java)
     private val icons = ConcurrentHashMap<String, Bitmap>()
@@ -128,12 +131,12 @@ class Apps(private val context: Context) {
     }
 
     /** What the app offers when held, such as "New message". Android only tells the default launcher. */
-    fun shortcuts(app: App): List<Pair<String, () -> Unit>> = try {
+    fun shortcuts(app: App): List<Quick> = try {
         if (!service.hasShortcutHostPermission()) emptyList() else {
             val query = LauncherApps.ShortcutQuery().setPackage(app.component.packageName)
                 .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST)
             service.getShortcuts(query, Process.myUserHandle()).orEmpty().filter { it.isEnabled }.sortedBy { it.rank }.take(4)
-                .map { s -> s.shortLabel.toString() to { attempt { service.startShortcut(s, null, null) }; Unit } }
+                .map { s -> Quick(s.shortLabel.toString(), { service.getShortcutIconDrawable(s, 0)?.let { round(it) } }) { attempt { service.startShortcut(s, null, null) } } }
         }
     } catch (_: Exception) {
         emptyList()
@@ -175,6 +178,9 @@ class Apps(private val context: Context) {
         }
         draw(raw, shape)
     }
+
+    /** [picture] cut to a circle, the way faces are shown. */
+    fun round(picture: Drawable) = draw(picture, "circle")
 
     private fun draw(icon: Drawable, shape: String): Bitmap {
         val px = 192

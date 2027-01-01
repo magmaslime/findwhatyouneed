@@ -14,6 +14,11 @@ import kotlin.math.roundToInt
 
 /** Something that can be picked up, measured and photographed where it was. */
 class Held(val from: Place, val item: Item, val frame: FrameLayout?, val icon: View, val suggested: Boolean = false) {
+    init {
+        // Under the finger it has shrunk a little, which would put it in the wrong place.
+        generateSequence(icon) { it.parent as? View }.filter { it.isPressed }.forEach { it.isPressed = false; it.jumpDrawablesToCurrentState() }
+    }
+
     val rect = icon.inWindow()
     private val outer = (frame ?: icon).inWindow()
 

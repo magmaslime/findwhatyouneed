@@ -259,7 +259,7 @@ class PagesTest : HomeTest() {
         }
         launch()
         assertEquals(listOf("com.samsung.android.dialer", "com.facebook.orca", "com.brave.browser"), saved().dock)
-        Badges.show(mapOf("com.facebook.orca" to 1, "com.brave.browser" to 2))
+        Badges.show(mapOf("com.facebook.orca" to listOf("a"), "com.brave.browser" to listOf("b", "c")))
         settle()
         shot("9-custom")
         store().save(saved().let { it.copy(theme = it.theme.copy(text = "#1C1C1E")) }, null)

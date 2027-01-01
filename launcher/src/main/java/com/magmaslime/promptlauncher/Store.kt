@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.time.LocalDateTime
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -70,6 +71,13 @@ class Store(context: Context) {
     var due: String
         get() = prefs.getString("due", "").orEmpty()
         set(v) = prefs.edit().putString("due", v).apply()
+
+    /** The theme home will have once it is looked at again, if the clock has asked for another screen since. */
+    fun coming(now: LocalDateTime = LocalDateTime.now()): Theme? {
+        val id = Focus.due(plans, now)
+        if (id == due || id == mode) return null
+        return (layoutOf(id) ?: layoutOf("")?.let { Focus.first(id, it, emptyMap(), emptyList()) })?.theme
+    }
 
     private fun history(): JSONArray = try {
         JSONArray(prefs.getString("history", "[]"))

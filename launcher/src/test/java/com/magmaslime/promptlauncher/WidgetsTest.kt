@@ -134,14 +134,20 @@ class WidgetsTest : HomeTest() {
         }
     }
 
-    @Test fun wordsKeepTheirPlaceAtEverySize() {
+    /** Weather and events to show. */
+    private fun plenty() {
         shadowOf(app).grantPermissions(Manifest.permission.READ_CALENDAR)
         ShadowContentResolver.registerProviderInternal("com.android.calendar", FakeCalendar())
         weather("Sagamihara", 1, answer(LocalDateTime.now(), 1, wet = 2..4), here = true)
         launch()
+        Weather.refresh(home)
         Agenda.wake()
         Agenda.refresh(home)
-        for (i in 0 until 100) if (!Agenda.loaded) { Thread.sleep(10); settle() }
+        until("weather and events") { Agenda.loaded && Weather.now != null }
+    }
+
+    @Test fun wordsKeepTheirPlaceAtEverySize() {
+        plenty()
         assertEquals(4, Agenda.events.size)
         val wrong = mutableListOf<String>()
         fun check(view: View, w: Int, h: Int) {
@@ -161,6 +167,37 @@ class WidgetsTest : HomeTest() {
         assertEquals("", wrong.joinToString("\n"))
     }
 
+    /** By the corner of a thing any size can be had. */
+    @Test fun everythingCanHaveAnySize() {
+        plenty()
+        for (id in ids.take(5)) store().opened(id)
+        controller.pause().stop().start().resume()
+        home.edit(true)
+        Thread.sleep(300) // ranking happens on its own thread
+        settle()
+        val cw = home.dp(95)
+        val ch = home.dp(92)
+        for (type in Layout.TYPES - "app" - "shortcut" - "widget") {
+            val sheet = Bitmap.createBitmap(10 * cw, 10 * ch, Bitmap.Config.ARGB_8888)
+            val c = Canvas(sheet)
+            c.drawColor(0xFF7A8CA5.toInt())
+            for (w in 1..4) for (h in 1..4) {
+                if (type in setOf("folder", "analog", "rings", "screentime", "breathe", "countdown") && w != h) continue
+                if (type == "folder" && w > 2) continue
+                val v = home.blocks.build(Item(type, 0, 0, w, h, text = if (type == "text") "Hello there" else if (type == "countdown") "Summer holidays" else if (type == "folder") "Talk" else null, apps = ids.take(7), cards = listOf("weather", "calendar")))
+                home.root.addView(v)
+                v.measure(View.MeasureSpec.makeMeasureSpec(w * cw, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h * ch, View.MeasureSpec.EXACTLY))
+                v.layout(0, 0, w * cw, h * ch)
+                c.save()
+                c.translate(listOf(0, 1, 3, 6)[w - 1] * cw.toFloat(), listOf(0, 1, 3, 6)[h - 1] * ch.toFloat())
+                v.draw(c)
+                c.restore()
+                home.root.removeView(v)
+            }
+            System.getenv("SCREENSHOTS")?.let { folder -> java.io.File(folder, "25-$type.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        }
+    }
+
     @Test fun suggestsWhatIsOpened() {
         repeat(3) { store().opened("app.racer") }
         store().opened("app.photos")
@@ -169,7 +206,7 @@ class WidgetsTest : HomeTest() {
         settle()
         val row = find { it is Blocks.AppRow } as Blocks.AppRow
         assertEquals(listOf("app.racer", "app.photos"), row.shown.map { it.first.id }.take(2))
-        Badges.show(mapOf("app.racer" to 3, "app.chess" to 12))
+        Badges.show(mapOf("app.racer" to List(3) { "r$it" }, "app.chess" to List(12) { "c$it" }))
         settle()
         shot("10-home")
 

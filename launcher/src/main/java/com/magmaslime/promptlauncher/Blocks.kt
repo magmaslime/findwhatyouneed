@@ -58,7 +58,8 @@ class Blocks(private val context: Context, private val apps: Apps, private val t
         else -> Face.regular
     }
 
-    private val filter = theme.tint?.let { tinted(Color.parseColor(it)) } ?: if (theme.grayscale) GREY else null
+    /** What pictures go through, if the theme paints them. */
+    val filter = theme.tint?.let { tinted(Color.parseColor(it)) } ?: if (theme.grayscale) GREY else null
     private val rows = mutableListOf<() -> Unit>()
     private var photos = 0
 

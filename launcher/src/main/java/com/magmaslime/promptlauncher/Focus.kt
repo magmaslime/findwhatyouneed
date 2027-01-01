@@ -52,6 +52,14 @@ object Focus {
     fun due(plans: Map<String, Plan>, now: LocalDateTime): String =
         plans.mapNotNull { (id, p) -> p.running(now)?.let { id to it } }.minByOrNull { it.second }?.first ?: ""
 
+    /** When that changes next, or null if it never does. */
+    fun next(plans: Map<String, Plan>, now: LocalDateTime): LocalDateTime? {
+        val times = plans.values.filter { it.on }.flatMap { listOf(it.from, it.to) }
+        val today = now.toLocalDate().atStartOfDay()
+        val was = due(plans, now)
+        return (0L..7L).flatMap { d -> times.map { today.plusDays(d).plusMinutes(it.toLong()) } }.sorted().firstOrNull { it > now && due(plans, it) != was }
+    }
+
     private val EVENING = listOf(
         "com.sec.android.app.clockpackage", "com.google.android.deskclock", "droom.sleepIfUCan", "com.spotify.music",
         "app.revanced.android.apps.youtube.music", "com.google.android.apps.youtube.music", "com.soundcloud.android",

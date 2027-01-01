@@ -69,6 +69,28 @@ class EditTest {
         assertNull(Edit.toCell(full, Place.New, app("n", 0, 0), 0, 0, 0))
     }
 
+    @Test fun givesThingsAnotherSize() {
+        val wide = Edit.resize(start, Place.Cell(0, 3), 3, 1)!!
+        assertEquals(3 to 1, wide.at(0, 0, 2)!!.let { it.w to it.h })
+        // What is at the right edge can only grow to the left, and pushes away what is there.
+        val right = Layout(Theme(), listOf(Page(4, 4, listOf(app("a", 1, 0), Item("photo", 2, 0, 2, 2)))), emptyList(), emptyMap())
+        val left = Edit.resize(right, Place.Cell(0, 1), 3, 2, right = true)!!
+        assertEquals(3, left.at(0, 1, 0)!!.w)
+        assertEquals(0 to 0, left.pages[0].items.single { it.app == "a" }.let { it.x to it.y })
+        // Smaller again, it stays at that edge.
+        assertEquals(3, Edit.resize(left, Place.Cell(0, left.pages[0].items.indexOfFirst { it.type == "photo" }), 1, 1, right = true)!!.pages[0].items.single { it.type == "photo" }.x)
+
+        // No room: not at all, or what was there goes to the next page with a gap.
+        val full = Layout(Theme(), listOf(Page(2, 2, listOf(Item("photo", 0, 0, 2, 1), app("a", 0, 1), app("b", 1, 1))), Page(2, 2, listOf(app("c", 0, 0)))), emptyList(), emptyMap())
+        assertNull(Edit.resize(full, Place.Cell(0, 0), 2, 2))
+        val over = Edit.resize(full, Place.Cell(0, 0), 2, 2, spill = true)!!
+        assertEquals(listOf("photo"), over.pages[0].items.map { it.type })
+        assertEquals(setOf("a", "b", "c"), over.pages[1].items.map { it.app }.toSet())
+        // Nor can it be done once there is no page left either.
+        val crowd = full.copy(pages = List(Layout.PAGES) { p -> Page(2, 2, listOf(Item("photo", 0, 0, 2, 1), app("a$p", 0, 1), app("b$p", 1, 1))) })
+        assertNull(Edit.resize(crowd, Place.Cell(0, 0), 2, 2, spill = true))
+    }
+
     @Test fun choosesSortsAndRegrids() {
         val chosen = Edit.choose(start, listOf("p", "b", "d", "e", "new"), 0)!!
         assertEquals(setOf("p", "b", "d", "e", "new"), Edit.apps(chosen))
@@ -115,9 +137,12 @@ class EditTest {
                 else -> return@repeat
             }
             val to = r.nextInt(l.pages.size)
-            val new = when (r.nextInt(3)) {
+            val new = when (r.nextInt(4)) {
                 0 -> item.app?.let { a -> Edit.toDock(l, from, a, r.nextInt(6)) }
                 1 -> item.app?.let { a -> if (l.pages[to].items.isEmpty()) null else Edit.onto(l, from, a, to, r.nextInt(l.pages[to].items.size), "n") }
+                2 -> if (from !is Place.Cell || item.type == "app") null else r.nextBoolean().let { right ->
+                    Edit.resize(l, from, 1 + r.nextInt(if (right) item.x + item.w else 4 - item.x), 1 + r.nextInt(6 - item.y), right, r.nextBoolean())
+                }
                 else -> Edit.toCell(l, from, item, to, r.nextInt(4), r.nextInt(6))
             } ?: return@repeat
             assertEquals(contents(l), contents(new))

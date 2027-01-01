@@ -42,6 +42,9 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
     private var touched: Held? = null
     private var editTouch = false
 
+    /** What was touched was touched at the grip that makes it larger or smaller. */
+    private var gripped = false
+
     /** When the last swipe up or down at home ended, and which way it went. */
     private var swipedAt = 0L
     private var swiped = 0f
@@ -53,8 +56,8 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
 
     private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onLongPress(e: MotionEvent) {
-            if (!front || drag != Drag.NONE || home.carry.lifted != null) return
-            val what = home.carry.hit(e.x, e.y)
+            if (!front || drag != Drag.NONE || home.carry.lifted != null || home.stretch.on) return
+            val what = if (gripped) touched else home.carry.hit(e.x, e.y)
             when {
                 home.editing -> if (what != null && e.y >= pagerTop()) hold(what)
                 what == null -> {
@@ -76,10 +79,19 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
     fun hold(what: Held) {
         held = true
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        if (home.editing) home.carry.lift(what, downX, downY, nowX, nowY) else {
+        if (home.editing) take(what, nowX, nowY) else {
             armed = what
             home.itemMenu(what)
         }
+    }
+
+    /** While editing, [what] goes with the finger from now on, or its corner does. */
+    private fun take(what: Held, x: Float, y: Float) {
+        held = true
+        if (gripped) {
+            home.stretch.start(what, downX, downY)
+            home.stretch.move(x, y)
+        } else home.carry.lift(what, downX, downY, x, y)
     }
 
     private fun pagerTop() = home.pager.inWindow().top
@@ -94,6 +106,15 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
                 MotionEvent.ACTION_MOVE -> home.carry.move(ev.x, ev.y)
                 MotionEvent.ACTION_UP -> home.carry.drop()
                 MotionEvent.ACTION_CANCEL -> home.carry.cancel()
+            }
+            super.dispatchTouchEvent(ev)
+            return true
+        }
+        if (home.stretch.on && ev.actionMasked != MotionEvent.ACTION_DOWN) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> home.stretch.move(ev.x, ev.y)
+                MotionEvent.ACTION_UP -> home.stretch.end()
+                MotionEvent.ACTION_CANCEL -> home.stretch.cancel()
             }
             super.dispatchTouchEvent(ev)
             return true
@@ -132,9 +153,12 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
         held = false
         armed = null
         home.carry.cancel()
+        home.stretch.cancel()
         downTime = ev.eventTime
         editTouch = home.editing && front && ev.y >= pagerTop()
-        touched = if (editTouch) home.carry.hit(ev.x, ev.y) else null
+        val grip = if (editTouch) home.stretch.hit(ev.x, ev.y) else null
+        gripped = grip != null
+        touched = grip ?: if (editTouch) home.carry.hit(ev.x, ev.y) else null
         startX = ev.x
         startY = ev.y
         downX = ev.x
@@ -157,11 +181,8 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
             d != null && home.allApps.spring.target > 0f && home.folder == null && home.showing == null -> decide(d, sideways, dy, ev)
             editTouch -> {
                 val t = touched
-                val flick = sideways && home.views.size > 1 && ev.eventTime - downTime < 130
-                if (t != null && !flick) {
-                    held = true
-                    home.carry.lift(t, downX, downY, ev.x, ev.y)
-                } else if (sideways) grab(Drag.PAGES, ev)
+                val flick = sideways && !gripped && home.views.size > 1 && ev.eventTime - downTime < 130
+                if (t != null && !flick) take(t, ev.x, ev.y) else if (sideways) grab(Drag.PAGES, ev)
             }
             active && sideways -> grab(Drag.PAGES, ev)
             active && scrolls(downX, downY) -> Unit
@@ -339,7 +360,7 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
         }
     }
 
-    override fun onInterceptTouchEvent(ev: MotionEvent) = drag != Drag.NONE || held || editTouch || home.carry.lifted != null
+    override fun onInterceptTouchEvent(ev: MotionEvent) = drag != Drag.NONE || held || editTouch || home.carry.lifted != null || home.stretch.on
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(ev: MotionEvent) = true

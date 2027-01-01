@@ -1,6 +1,7 @@
 package com.magmaslime.promptlauncher
 
 import android.app.role.RoleManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -11,10 +12,11 @@ import android.widget.LinearLayout
 
 // Becoming the phone's home screen.
 
-fun HomeActivity.isDefault(): Boolean {
-    val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-    return packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName == packageName
-}
+/** The app that is the home screen now. */
+fun Context.homeApp(): String? =
+    packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+
+fun Context.isDefault() = homeApp() == packageName
 
 fun HomeActivity.becomeDefault() {
     if (isDefault()) return toast("This is already your home screen")

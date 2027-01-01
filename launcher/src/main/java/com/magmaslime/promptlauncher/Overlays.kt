@@ -2,10 +2,7 @@ package com.magmaslime.promptlauncher
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
@@ -16,7 +13,6 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
@@ -67,65 +63,6 @@ abstract class Overlay(context: Context, damping: Float) : FrameLayout(context) 
 
     /** A closing overlay no longer catches touches. */
     override fun dispatchTouchEvent(ev: MotionEvent) = !gone && super.dispatchTouchEvent(ev)
-}
-
-class Choice(val text: String, val icon: Int, val danger: Boolean = false, val action: () -> Unit)
-
-/** A menu that grows out of the thing that was held, which stays visible above the blur. */
-@SuppressLint("ViewConstructor")
-class PopMenu(context: Context, private val anchor: RectF, picture: Bitmap?, private val safe: Rect, choices: List<Choice>) : Overlay(context, 0.78f) {
-    private val card = LinearLayout(context)
-    private val held = ImageView(context)
-
-    init {
-        setBackgroundColor(0x40000000)
-        if (picture != null) {
-            held.setImageBitmap(picture)
-            addView(held, LayoutParams(anchor.width().toInt(), anchor.height().toInt()))
-            held.x = anchor.left
-            held.y = anchor.top
-        }
-        card.orientation = LinearLayout.VERTICAL
-        card.background = rounded(0xF02C2C2E.toInt(), 22 * unit)
-        card.clipToOutline = true
-        card.elevation = dp(12).toFloat()
-        card.isClickable = true
-        choices.forEachIndexed { i, c ->
-            if (i > 0) card.addView(View(context).apply { setBackgroundColor(Dark.LINE) }, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)))
-            val colour = if (c.danger) Dark.RED else Color.WHITE
-            card.addView(LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(18), 0, dp(16), 0)
-                ripple()
-                addView(context.words(c.text, 16f, colour).oneLine(), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(ImageView(context).apply { setImageResource(c.icon); setColorFilter(colour) }, LinearLayout.LayoutParams(dp(20), dp(20)))
-                contentDescription = c.text
-                setOnClickListener { dismiss(); c.action() }
-            }, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
-        }
-        addView(card, LayoutParams(dp(268), WRAP_CONTENT))
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        super.onLayout(changed, l, t, r, b)
-        val gap = dp(14)
-        val below = anchor.bottom + gap + card.height <= height - safe.bottom - gap
-        val top = if (below) anchor.bottom + gap else maxOf(safe.top + gap * 1f, anchor.top - gap - card.height)
-        val left = (if (anchor.centerX() < width / 2f) anchor.left else anchor.right - card.width).coerceIn(gap * 1f, maxOf(gap * 1f, width - gap * 1f - card.width))
-        card.x = left
-        card.y = top
-        card.pivotX = (anchor.centerX() - left).coerceIn(0f, card.width * 1f)
-        card.pivotY = if (below) 0f else card.height * 1f
-    }
-
-    override fun place(at: Float) {
-        background?.alpha = (at.coerceIn(0f, 1f) * 64).toInt()
-        card.scaleX = 0.2f + 0.8f * at
-        card.scaleY = card.scaleX
-        card.alpha = (at * 1.8f).coerceIn(0f, 1f)
-        held.scaleX = 1 + 0.1f * at
-        held.scaleY = held.scaleX
-    }
 }
 
 /** A panel that rises from the bottom. */
