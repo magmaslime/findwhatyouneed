@@ -17,7 +17,7 @@ fun HomeActivity.itemMenu(h: Held) {
     val rows = mutableListOf<Choice>()
     val tools = mutableListOf<Choice>()
     fun row(text: String, icon: Int, action: () -> Unit) { rows += Choice(text, icon, action = action) }
-    fun tool(text: String, short: String, icon: Int, danger: Boolean = false, action: () -> Unit) { tools += Choice(text, icon, short, danger, action) }
+    fun tool(text: String, short: String, icon: Int, danger: Boolean = false, action: () -> Unit) { tools += Choice(text, icon, short, danger, action = action) }
     if (app != null) {
         if (from == Place.New) {
             tool("Add to Home Screen", "Add", R.drawable.ic_plus) { allApps.close(); add(item) }
@@ -64,9 +64,10 @@ fun HomeActivity.itemMenu(h: Held) {
     val quick = if (editing || app == null) emptyList() else apps.shortcuts(app)
     // Whatever opens in front of the home screen is dark, so there the menu is as well.
     val panes = Panes(this, if (folder == null && allApps.spring.target == 0f) glass else Glass.DARK)
+    val inbox = if (messages.isEmpty()) null else panes.inbox(messages, mixed = within.size > 1)
     pop(h.rect, h.picture, panes.glass, listOfNotNull(
-        if (messages.isEmpty()) null else panes.inbox(messages, mixed = within.size > 1) { if (app != null) launch(app) else (from as? Place.Cell)?.let { unfold(it) } },
-        if (quick.isEmpty()) null else panes.quick(quick),
+        inbox,
+        if (app == null || quick.isEmpty()) null else panes.quick(quick, app, inbox),
         if (rows.isEmpty()) null else panes.rows(rows),
         panes.tools(tools),
     ))

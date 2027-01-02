@@ -15,28 +15,42 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.View
 
-/** Counts waiting notifications per app for the red badges. What they say is only read for the menu of an app that is held, and never kept. */
+/** Counts waiting notifications per app for the red badges, and passes on what is said in chats. */
 class Badges : NotificationListenerService() {
     override fun onListenerConnected() {
         listener = this
+        try { activeNotifications.orEmpty().sortedBy { it.postTime }.forEach { hear(it) } } catch (_: Exception) { }
         count()
     }
 
     override fun onListenerDisconnected() = gone()
-    override fun onNotificationPosted(n: StatusBarNotification) = later()
+    override fun onNotificationPosted(n: StatusBarNotification) {
+        hear(n)
+        later()
+    }
+
     override fun onNotificationRemoved(n: StatusBarNotification) = later()
     override fun onDestroy() {
-        if (again === counting) again = null
-        main.removeCallbacks(counting)
         gone()
         super.onDestroy()
     }
 
     private fun gone() {
+        if (again === counting) again = null
+        main.removeCallbacks(counting)
         if (listener !== this) return
         listener = null
+        Chats.forget()
         show(emptyMap())
     }
+
+    /** Players, downloads and calls have nothing to say. */
+    private fun hear(n: StatusBarNotification) {
+        if (!quiet(n)) read(n)?.let { if (it.personal) Chats.hear(it) }
+    }
+
+    /** Goes on for a while, or only stands for a few others. */
+    private fun quiet(n: StatusBarNotification) = n.isOngoing || n.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
 
     private val counting = Runnable { count() }
 
@@ -53,7 +67,7 @@ class Badges : NotificationListenerService() {
             val ranking = Ranking()
             activeNotifications.orEmpty().filter {
                 val hidden = currentRanking.getRanking(it.key, ranking) && !ranking.canShowBadge()
-                !hidden && !it.isOngoing && it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+                !hidden && !quiet(it)
             }.groupBy({ it.packageName }, { it.key })
         } catch (_: Exception) {
             return
@@ -78,19 +92,27 @@ class Badges : NotificationListenerService() {
         /** While Android lets it listen. */
         private var listener: Badges? = null
 
+        /** Told when something came, went or says something else by now, while the home screen is in front. */
+        var changed: () -> Unit = {}
+
         fun show(new: Map<String, List<String>>) {
             main.post {
-                if (new == waiting) return@post
-                waiting = new
-                views.redraw()
+                if (new != waiting) {
+                    waiting = new
+                    views.redraw()
+                }
+                changed()
             }
         }
+
+        /** Null if there is something in it that only the other app knows. */
+        private fun read(n: StatusBarNotification) = try { Message(n) } catch (_: Exception) { null }
 
         /** What the notifications of [packages] say, the newest first. */
         fun messages(packages: List<String>): List<Message> {
             val keys = packages.flatMap { waiting[it].orEmpty() }.ifEmpty { return emptyList() }
             return try {
-                listener?.getActiveNotifications(keys.toTypedArray()).orEmpty().map { Message(it) }.filter { it.title.isNotEmpty() || it.text.isNotEmpty() }.sortedByDescending { it.time }
+                listener?.getActiveNotifications(keys.toTypedArray()).orEmpty().mapNotNull { read(it) }.filter { it.title.isNotEmpty() || it.text.isNotEmpty() }.sortedByDescending { it.time }
             } catch (_: Exception) {
                 emptyList()
             }

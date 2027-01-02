@@ -70,7 +70,7 @@ fun HomeActivity.settings() {
         rows.section("Smart")
         rows.link("Focus", Focus.name(store.mode), "Other screens for work and for the night.") { focusSheet() }
         rows.toggle("Learn from all app use", usage.hasAccess(), "Better suggestions. This is never sent anywhere.") { allow(Settings.ACTION_USAGE_ACCESS_SETTINGS) }
-        rows.toggle("Badges, messages and music", Badges.allowed(this), "Red numbers on icons, new messages when you hold an app, and controls for what is playing. Nothing is sent anywhere.") {
+        rows.toggle("Badges, messages and music", Badges.allowed(this), "Red numbers on icons, a look into chats when you hold an app, and controls for what is playing. Nothing is sent anywhere.") {
             allow(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         }
         if (store.unsuggested.isNotEmpty()) rows.link("Suggest everything again", "${store.unsuggested.size}") { store.unsuggested = emptySet(); blocks.refresh(); fill() }

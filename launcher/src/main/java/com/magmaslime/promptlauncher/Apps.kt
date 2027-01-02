@@ -35,8 +35,8 @@ class App(val id: String, val label: String, val info: LauncherActivityInfo) {
     val component: ComponentName get() = info.componentName
 }
 
-/** Something an app does when asked from outside, such as writing to one person. [picture] is not for the main thread. */
-class Quick(val name: String, val picture: () -> Bitmap?, val start: () -> Unit)
+/** Something an app does when asked from outside, such as writing to one [person]. [picture] is not for the main thread. */
+class Quick(val id: String, val name: String, val person: Boolean, val picture: () -> Bitmap?, val start: () -> Unit)
 
 class Apps(private val context: Context) {
     private val service = context.getSystemService(LauncherApps::class.java)
@@ -136,7 +136,10 @@ class Apps(private val context: Context) {
             val query = LauncherApps.ShortcutQuery().setPackage(app.component.packageName)
                 .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST)
             service.getShortcuts(query, Process.myUserHandle()).orEmpty().filter { it.isEnabled }.sortedBy { it.rank }.take(4)
-                .map { s -> Quick(s.shortLabel.toString(), { service.getShortcutIconDrawable(s, 0)?.let { round(it) } }) { attempt { service.startShortcut(s, null, null) } } }
+                .map { s ->
+                    // Only what things can be shared with has a category: people and groups.
+                    Quick(s.id, s.shortLabel.toString(), !s.categories.isNullOrEmpty(), { service.getShortcutIconDrawable(s, 0)?.let { round(it) } }) { attempt { service.startShortcut(s, null, null) } }
+                }
         }
     } catch (_: Exception) {
         emptyList()

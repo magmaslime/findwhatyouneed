@@ -1,0 +1,130 @@
+package com.magmaslime.promptlauncher
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Person
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.LauncherApps
+import android.content.pm.ShortcutInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.Icon
+import android.os.Bundle
+import android.os.UserHandle
+import android.provider.Settings
+import android.widget.TextView
+import org.junit.After
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLauncherApps
+
+/** Apps that offer something when held, with a picture of it. */
+@Implements(LauncherApps::class)
+class LauncherAppsWithShortcuts : ShadowLauncherApps() {
+    @Implementation
+    override fun hasShortcutHostPermission() = offered.isNotEmpty()
+
+    @Implementation
+    override fun getShortcuts(q: LauncherApps.ShortcutQuery, user: UserHandle): List<ShortcutInfo> =
+        offered[LauncherApps.ShortcutQuery::class.java.getDeclaredField("mPackage").apply { isAccessible = true }.get(q)].orEmpty()
+
+    @Implementation
+    protected fun getShortcutIconDrawable(s: ShortcutInfo, density: Int): Drawable? = if (s.id == "Nobody") null else BitmapDrawable(null, face(s.id))
+
+    @Implementation
+    override fun startShortcut(s: ShortcutInfo, from: Rect?, options: Bundle?) { started += s.id }
+
+    companion object {
+        val offered = HashMap<String, List<ShortcutInfo>>()
+        val started = mutableListOf<String>()
+    }
+}
+
+/** Somebody who doesn't exist. */
+fun face(name: String): Bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).also {
+    val c = Canvas(it)
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    c.drawColor(Color.HSVToColor(floatArrayOf((name.hashCode() and 0xffff) % 360f, 0.45f, 0.9f)))
+    p.color = 0xFF3B2F2F.toInt()
+    c.drawCircle(48f, 34f, 20f, p)
+    c.drawCircle(48f, 104f, 42f, p)
+    p.color = 0xFFF1C9A5.toInt()
+    c.drawCircle(48f, 40f, 16f, p)
+}
+
+@Config(shadows = [LauncherAppsWithShortcuts::class])
+abstract class MessengerTest : HomeTest() {
+    protected lateinit var listener: Badges
+    protected val minute = 60_000L
+
+    protected fun way(app: String): PendingIntent = PendingIntent.getActivity(this.app, app.hashCode(), Intent("open").setPackage(app), PendingIntent.FLAG_IMMUTABLE)
+
+    protected fun waits(pkg: String, number: Int, build: Notification.Builder.() -> Unit) = Notification.Builder(app, "some").setSmallIcon(R.drawable.ic_message).setContentIntent(way("$pkg$number")).setAutoCancel(true)
+        .apply(build).build().also { shadowOf(listener).addActiveNotification(pkg, number, it) }
+
+    protected fun chat(pkg: String, number: Int, ago: Int, who: String, words: String, group: String? = null) = waits(pkg, number) {
+        val person = Person.Builder().setName(who).setIcon(Icon.createWithBitmap(face(who))).build()
+        val then = System.currentTimeMillis() - ago * minute
+        style = Notification.MessagingStyle(Person.Builder().setName("Me").build()).setConversationTitle(group).setGroupConversation(group != null)
+            .addMessage("Something older", then - minute, person).addMessage(words, then, person)
+    }
+
+    /** Takes the place of what waited under the same number, and the launcher hears of it. */
+    protected fun post(pkg: String, number: Int, build: Notification.Builder.() -> Unit) {
+        drop(pkg, number)
+        waits(pkg, number, build)
+        listener.onNotificationPosted(listener.activeNotifications.first { it.packageName == pkg && it.id == number })
+        settle()
+    }
+
+    protected fun drop(pkg: String, number: Int) = listener.activeNotifications.filter { it.packageName == pkg && it.id == number }.forEach { listener.cancelNotification(it.key) }
+
+    /** What a messenger lists: who said what, and how many minutes ago. Nobody is named for what was answered from the notification. */
+    protected fun Notification.Builder.lists(vararg lines: Triple<String?, String, Int>, group: String? = null) {
+        val now = System.currentTimeMillis()
+        style = Notification.MessagingStyle(Person.Builder().setName("Me").build()).setConversationTitle(group).setGroupConversation(group != null).apply {
+            for ((who, words, ago) in lines) addMessage(words, now - ago * minute, who?.let { Person.Builder().setName(it).setIcon(Icon.createWithBitmap(face(it))).build() })
+        }
+    }
+
+    protected fun listen() {
+        Settings.Secure.putString(app.contentResolver, "enabled_notification_listeners", ComponentName(app, Badges::class.java).flattenToString())
+        listener = Robolectric.setupService(Badges::class.java)
+    }
+
+    protected fun heard() {
+        listener.onListenerConnected()
+        settle()
+    }
+
+    @After fun hush() {
+        LauncherAppsWithShortcuts.offered.clear()
+        LauncherAppsWithShortcuts.started.clear()
+        if (this::listener.isInitialized) listener.onListenerDisconnected()
+        settle()
+    }
+
+    protected fun hold(name: String) {
+        val (x, y) = icon(name)
+        touch(x, y, hold = 700)
+        settle()
+    }
+
+    /** People have a category, for things can be shared with them. */
+    protected fun offer(pkg: String, vararg names: String, people: Boolean = true) {
+        LauncherAppsWithShortcuts.offered[pkg] = names.mapIndexed { i, n ->
+            ShortcutInfo.Builder(app, n).setShortLabel(n).setRank(i).setIntent(Intent("go")).setCategories(if (people) setOf("share") else emptySet()).build()
+        }
+    }
+
+    protected fun faces() = until("the pictures") { find { it is TextView && it.text.length == 1 && it.parent.javaClass.simpleName == "Portrait" } == null }
+}

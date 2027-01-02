@@ -271,7 +271,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onBackPressed() {
         val d = allApps.drawer
         when {
-            showing != null -> showing?.dismiss()
+            showing != null -> showing?.back()
             folder != null -> folder?.close()
             // One step at a time: the keyboard, what was typed, the drawer.
             d != null && allApps.spring.target > 0f -> if (d.typing) keyboard.hide() else if (d.searching) d.field.text.clear() else allApps.close()

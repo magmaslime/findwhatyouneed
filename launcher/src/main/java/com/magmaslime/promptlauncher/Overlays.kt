@@ -27,10 +27,13 @@ abstract class Overlay(context: Context, damping: Float) : FrameLayout(context) 
     private val open = Spring(0f, 0.36f, damping) { place(it); onMove(it) }
 
     init {
-        setOnClickListener { dismiss() }
+        setOnClickListener { back() }
     }
 
     protected abstract fun place(at: Float)
+
+    /** One step back, which for most is the way out. */
+    open fun back() = dismiss()
 
     /** [onMove] hears how far open it is, 0 to 1, and [onGone] that it is about to close. */
     fun show(parent: ViewGroup, onMove: (Float) -> Unit, onGone: () -> Unit) {

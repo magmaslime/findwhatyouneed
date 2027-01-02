@@ -97,7 +97,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Once the user allows it: counts notifications for the red badges, shows new messages when an app is held, and controls the music -->
+        <!-- Once the user allows it: counts notifications for the red badges, puts chats together from them for the menu of a held app, and controls the music -->
         <service
             android:name=".Badges"
             android:exported="true"
