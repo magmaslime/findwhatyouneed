@@ -79,7 +79,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+          ./gradlew :launcher:testReleaseUnitTest assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: Show build errors
         if: failure()
@@ -93,10 +93,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk FindWhatYouNeed.apk
+          cp launcher/build/outputs/apk/release/launcher-release.apk PromptLauncher.apk
           gh release delete apk --yes --cleanup-tag || true
           sleep 3
-          gh release create apk FindWhatYouNeed.apk \
+          gh release create apk FindWhatYouNeed.apk PromptLauncher.apk \
             --target "$GITHUB_SHA" \
             --title "Find What You Need (build ${{ github.run_number }})" \
-            --notes "Tap **FindWhatYouNeed.apk** below to download it, then open it to install. Android will ask you to allow installs from your browser the first time." \
+            --notes "Tap **FindWhatYouNeed.apk** (the compass) or **PromptLauncher.apk** (the home screen Claude can rearrange) below to download it, then open it to install. Android will ask you to allow installs from your browser the first time." \
             --latest
