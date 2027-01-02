@@ -38,7 +38,6 @@ class ChatTest : MessengerTest() {
 
     private fun nothingWasOpened() {
         assertNull("something was opened", shadowOf(app).nextStartedActivity)
-        assertEquals("something was started", emptyList<String>(), LauncherAppsWithShortcuts.started)
     }
 
     @Test fun aTapLooksIntoAChatWithoutOpeningIt() {
@@ -155,12 +154,12 @@ class ChatTest : MessengerTest() {
         assertEquals(emptyList<String>(), said())
         nothingWasOpened()
         press("Open")
-        assertEquals(listOf("Grandma and grandpa"), LauncherAppsWithShortcuts.started)
+        assertEquals(listOf("Grandma and grandpa"), asked())
         assertNull(home.showing)
         // A tap goes there at once, as before.
         hold("Chat")
         press("Tom")
-        assertEquals("Tom", LauncherAppsWithShortcuts.started.last())
+        assertEquals("app.chat2", shadowOf(app).nextStartedActivity.`package`)
     }
 
     /** It grows out of what was touched, and has all its corners on the way. */

@@ -1,9 +1,10 @@
 package com.magmaslime.promptlauncher
 
+import android.app.PendingIntent
 import kotlin.math.abs
 
-/** One chat, as far as it came in notifications, with the oldest line first. */
-class Chat(val key: String, val app: String, val name: String, val lines: List<Line>) {
+/** One chat, as far as it came in notifications, with the oldest line first. The last of them led there by this [way]. */
+class Chat(val key: String, val app: String, val name: String, val lines: List<Line>, var way: PendingIntent? = null) {
     /** Others write here than the one it is named after. */
     val group get() = lines.any { !it.who.isNullOrEmpty() && it.who != name }
 }
@@ -32,11 +33,15 @@ object Chats {
 
     /** Adds what [m] says to its chat. */
     fun hear(m: Message) {
-        val before = known.remove(m.chat)?.lines.orEmpty()
+        val old = known.remove(m.chat)
+        val before = old?.lines.orEmpty()
         // A messenger lists everything from its first line on, so what was changed or taken back there is here as well.
         val now = if (m.listed) before.filter { old -> old.time < m.lines[0].time && m.lines.none { same(it, old) } } + m.lines
         else before + listOfNotNull(rest(before, m.lines[0]))
-        known[m.chat] = Chat(m.chat, m.app, m.title, now.sortedBy { it.time }.takeLast(LINES))
+        val way = m.way?.takeIf { m.written }
+        // Some apps lead all their notifications to what came last. That is not the way to the chats before it any more.
+        if (way != null) for (c in known.values) if (c.way == way) c.way = null
+        known[m.chat] = Chat(m.chat, m.app, m.title, now.sortedBy { it.time }.takeLast(LINES), way ?: old?.way)
         if (known.size > CHATS) known.remove(known.keys.first())
     }
 

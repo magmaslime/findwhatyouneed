@@ -78,7 +78,7 @@ class Finds(private val home: HomeActivity) : Drawer.Host {
 
     /** Things to do inside the best match, such as a new message. */
     private fun doings(top: List<App>) = top.take(1).flatMap { a ->
-        home.apps.shortcuts(a).take(2).map { Hit(it.name, a.label, home.icon(a), action = it.start) }
+        home.apps.shortcuts(a).take(2).map { Hit(it.name, a.label, home.icon(a)) { home.door.open(it) } }
     }
 
     override fun elsewhere(query: String): List<Pair<String, () -> Unit>> {

@@ -239,12 +239,16 @@ class Panes(val home: HomeActivity, val glass: Glass) {
             }, MATCH_PARENT, WRAP_CONTENT, top = 7)
             val pkg = app.component.packageName
             val chat = Chats.with(pkg, q.id, q.name)?.key ?: Chats.key(pkg, q.id)
-            val start = { home.showing?.dismiss(); q.start() }
             contentDescription = q.name
             rippled(glass)
-            setOnClickListener { if (inbox?.look(chat, this, face) != true) start() }
+            setOnClickListener {
+                if (inbox?.look(chat, this, face) != true) {
+                    home.door.open(q, face)
+                    home.showing?.dismiss()
+                }
+            }
             if (q.person || Chats[chat] != null) setOnLongClickListener {
-                if (inbox?.look(chat, this, face) != true) look(q.name, "Nothing new", app, this, face, null, { q.start() }) { Chats[chat] }
+                if (inbox?.look(chat, this, face) != true) look(q.name, "Nothing new", app, this, face, null, { home.door.open(q, it) }) { Chats[chat] }
                 true
             }
         }, 0, WRAP_CONTENT, 1f)

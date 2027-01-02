@@ -3,7 +3,9 @@ package com.magmaslime.promptlauncher
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Person
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
@@ -21,6 +23,7 @@ import android.provider.Settings
 import android.widget.TextView
 import org.junit.After
 import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
@@ -34,18 +37,31 @@ class LauncherAppsWithShortcuts : ShadowLauncherApps() {
     override fun hasShortcutHostPermission() = offered.isNotEmpty()
 
     @Implementation
-    override fun getShortcuts(q: LauncherApps.ShortcutQuery, user: UserHandle): List<ShortcutInfo> =
-        offered[LauncherApps.ShortcutQuery::class.java.getDeclaredField("mPackage").apply { isAccessible = true }.get(q)].orEmpty()
+    override fun getShortcuts(q: LauncherApps.ShortcutQuery, user: UserHandle): List<ShortcutInfo> {
+        fun asked(what: String) = LauncherApps.ShortcutQuery::class.java.getDeclaredField(what).apply { isAccessible = true }.get(q)
+        val ids = asked("mShortcutIds") as List<*>?
+        return offered[asked("mPackage")].orEmpty().filter { ids == null || it.id in ids }
+    }
 
     @Implementation
     protected fun getShortcutIconDrawable(s: ShortcutInfo, density: Int): Drawable? = if (s.id == "Nobody") null else BitmapDrawable(null, face(s.id))
 
     @Implementation
-    override fun startShortcut(s: ShortcutInfo, from: Rect?, options: Bundle?) { started += s.id }
+    override fun startShortcut(pkg: String, id: String, from: Rect?, options: Bundle?, user: UserHandle) {
+        if (id in gone) throw ActivityNotFoundException()
+        start(Intent("go").setPackage(pkg).putExtra("to", id))
+    }
+
+    @Implementation
+    protected fun startMainActivity(app: ComponentName, user: UserHandle, from: Rect?, options: Bundle?) = start(Intent.makeMainActivity(app))
+
+    private fun start(i: Intent) = RuntimeEnvironment.getApplication().startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
     companion object {
         val offered = HashMap<String, List<ShortcutInfo>>()
-        val started = mutableListOf<String>()
+
+        /** What an app offers and can't do any more. */
+        val gone = mutableSetOf<String>()
     }
 }
 
@@ -108,10 +124,14 @@ abstract class MessengerTest : HomeTest() {
 
     @After fun hush() {
         LauncherAppsWithShortcuts.offered.clear()
-        LauncherAppsWithShortcuts.started.clear()
+        LauncherAppsWithShortcuts.gone.clear()
         if (this::listener.isInitialized) listener.onListenerDisconnected()
         settle()
     }
+
+    /** What other apps were asked for since the last time: something they offer, a link, the way of a notification, or only to come, maybe with everything closed that was open. */
+    protected fun asked() = generateSequence { shadowOf(app).nextStartedActivity }.toList().asReversed()
+        .map { it.getStringExtra("to") ?: it.dataString ?: it.`package` ?: it.component!!.packageName + if (it.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0) " from its start" else "" }
 
     protected fun hold(name: String) {
         val (x, y) = icon(name)
@@ -120,9 +140,10 @@ abstract class MessengerTest : HomeTest() {
     }
 
     /** People have a category, for things can be shared with them. */
-    protected fun offer(pkg: String, vararg names: String, people: Boolean = true) {
+    protected fun offer(pkg: String, vararg names: String, people: Boolean = true, id: (String) -> String = { it }) {
+        val messenger = object : ContextWrapper(app) { override fun getPackageName() = pkg }
         LauncherAppsWithShortcuts.offered[pkg] = names.mapIndexed { i, n ->
-            ShortcutInfo.Builder(app, n).setShortLabel(n).setRank(i).setIntent(Intent("go")).setCategories(if (people) setOf("share") else emptySet()).build()
+            ShortcutInfo.Builder(messenger, id(n)).setShortLabel(n).setRank(i).setIntent(Intent("go")).setCategories(if (people) setOf("share") else emptySet()).build()
         }
     }
 

@@ -2,6 +2,7 @@ package com.magmaslime.promptlauncher
 
 import android.app.ActivityOptions
 import android.app.AlertDialog
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -13,6 +14,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
@@ -127,7 +129,9 @@ fun Context.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 fun Context.timeOfDay(t: LocalDateTime): String = DateFormat.getTimeFormat(this).format(Date.from(t.atZone(ZoneId.systemDefault()).toInstant()))
 
 /** What opens from this grows out of it. */
-fun View.growing(): Bundle? = if (isAttachedToWindow) ActivityOptions.makeScaleUpAnimation(this, 0, 0, width, height).toBundle() else null
+fun View.growing(): Bundle? = growth()?.toBundle()
+
+private fun View.growth() = if (isAttachedToWindow) ActivityOptions.makeScaleUpAnimation(this, 0, 0, width, height) else null
 
 /** Goes to a screen outside the launcher. False if this phone has none for it. */
 fun Context.startSafely(i: Intent, from: View? = null) = try {
@@ -135,6 +139,19 @@ fun Context.startSafely(i: Intent, from: View? = null) = try {
     true
 } catch (_: Exception) {
     false
+}
+
+/** Goes where another app's [way] leads. False if it leads nowhere any more. */
+fun Context.follow(way: PendingIntent, from: View?): Boolean {
+    val how = from?.growth() ?: ActivityOptions.makeBasic()
+    // Android wants to hear that the other app may come to the front for this.
+    if (Build.VERSION.SDK_INT >= 34) how.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+    return try {
+        way.send(this, 0, null, null, null, null, how.toBundle())
+        true
+    } catch (_: PendingIntent.CanceledException) {
+        false
+    }
 }
 
 /** Opens whatever shows [address]: a web page, a day in the calendar, a place on the map. */

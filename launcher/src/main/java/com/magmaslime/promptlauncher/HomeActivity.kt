@@ -89,6 +89,10 @@ class HomeActivity : Activity(), Blocks.Actions {
     /** Something else is in front. */
     var away = false
         private set
+
+    /** Nothing else is, nor is anything about to be. */
+    var front = false
+        private set
     val main = Handler(Looper.getMainLooper())
 
     val paper = Paper(this)
@@ -98,6 +102,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     var folder: OpenFolder? = null
         private set
     val keyboard = Keyboard(this)
+    val door = Door(this)
     val trial = Trial(this)
 
     // Everything that moves is one number on a spring. Fingers set it directly; the spring finishes the job.
@@ -202,8 +207,14 @@ class HomeActivity : Activity(), Blocks.Actions {
     /** Music needs the permission that badges use, which may be given while home is away. */
     private var couldListen = false
 
+    override fun onPause() {
+        super.onPause()
+        front = false
+    }
+
     override fun onResume() {
         super.onResume()
+        front = true
         rate.askAgain()
         // What was changed in Settings meanwhile can show here.
         val could = couldListen
@@ -224,6 +235,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onStop() {
         super.onStop()
         away = true
+        door.stop()
         widgets.stop()
         Badges.seen = false
         main.removeCallbacks(clock)
@@ -260,6 +272,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     /** The Home button was pressed. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        door.stop()
         showing?.dismiss()
         folder?.close()
         allApps.close()
@@ -718,7 +731,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     }
 
     override fun shortcut(item: Item) {
-        apps.openShortcut(item.app!!, item.shortcut!!)
+        apps.pinned(item.app!!, item.shortcut!!)?.let { door.open(it) } ?: toast("Couldn’t open that app")
     }
 
     override fun player(pkg: String) {

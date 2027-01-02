@@ -1,6 +1,5 @@
 package com.magmaslime.promptlauncher
 
-import android.app.ActivityOptions
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Person
@@ -40,11 +39,14 @@ class Message(private val n: StatusBarNotification) {
     val time get() = lines.last().time
     val text get() = lines.last().run { (if (who == null) "You: " else if (who.isEmpty() || who == title) "" else "$who: ") + text }
 
-    /** It is from a chat, and neither a letter nor an app telling something. Messengers show that in different ways. */
-    val personal = listed || n.notification.run {
-        category == Notification.CATEGORY_MESSAGE || category != Notification.CATEGORY_EMAIL &&
-            (shortcutId != null || actions.orEmpty().any { a -> a.remoteInputs.orEmpty().any { it.allowFreeFormInput } })
-    }
+    private val letter = n.notification.category == Notification.CATEGORY_EMAIL
+
+    /** Somebody wrote it in a chat. Messengers show that in different ways. */
+    val written = listed || n.notification.category == Notification.CATEGORY_MESSAGE ||
+        !letter && n.notification.actions.orEmpty().any { a -> a.remoteInputs.orEmpty().any { it.allowFreeFormInput } }
+
+    /** It is from a chat, like a message or a missed call, and neither a letter nor an app telling something. */
+    val personal = written || !letter && n.notification.shortcutId != null
 
     /** What its chat goes by. */
     val chat = Chats.key(app, n.notification.shortcutId ?: title)
@@ -87,17 +89,12 @@ class Message(private val n: StatusBarNotification) {
         }
     }
 
-    /** Goes to where it leads, such as its chat, and takes it off the list like a tap on the notification does. False if it leads nowhere. */
+    /** Where it leads, such as its chat. */
+    val way: PendingIntent? get() = n.notification.contentIntent
+
+    /** Goes there, and takes it off the list like a tap on the notification does. False if it leads nowhere. */
     fun open(from: View): Boolean {
-        val way = n.notification.contentIntent ?: return false
-        val how = ActivityOptions.makeScaleUpAnimation(from, 0, 0, from.width, from.height)
-        // Android wants to hear that the other app may come to the front for this.
-        if (Build.VERSION.SDK_INT >= 34) how.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-        try {
-            way.send(from.context, 0, null, null, null, null, how.toBundle())
-        } catch (_: PendingIntent.CanceledException) {
-            return false
-        }
+        if (way?.let { from.context.follow(it, from) } != true) return false
         if (n.notification.flags and Notification.FLAG_AUTO_CANCEL != 0) Badges.clear(key)
         return true
     }

@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
+import android.content.pm.LauncherApps.ShortcutQuery
+import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,6 +17,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Process
 import android.provider.MediaStore
@@ -35,8 +38,8 @@ class App(val id: String, val label: String, val info: LauncherActivityInfo) {
     val component: ComponentName get() = info.componentName
 }
 
-/** Something an app does when asked from outside, such as writing to one [person]. [picture] is not for the main thread. */
-class Quick(val id: String, val name: String, val person: Boolean, val picture: () -> Bitmap?, val start: () -> Unit)
+/** Something [app] does when asked from outside, such as writing to one [person]. [picture] is not for the main thread. */
+class Quick(val app: String, val id: String, val name: String, val person: Boolean, val picture: () -> Bitmap?)
 
 class Apps(private val context: Context) {
     private val service = context.getSystemService(LauncherApps::class.java)
@@ -131,35 +134,48 @@ class Apps(private val context: Context) {
     }
 
     /** What the app offers when held, such as "New message". Android only tells the default launcher. */
-    fun shortcuts(app: App): List<Quick> = try {
-        if (!service.hasShortcutHostPermission()) emptyList() else {
-            val query = LauncherApps.ShortcutQuery().setPackage(app.component.packageName)
-                .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST)
-            service.getShortcuts(query, Process.myUserHandle()).orEmpty().filter { it.isEnabled }.sortedBy { it.rank }.take(4)
-                .map { s ->
-                    // Only what things can be shared with has a category: people and groups.
-                    Quick(s.id, s.shortLabel.toString(), !s.categories.isNullOrEmpty(), { service.getShortcutIconDrawable(s, 0)?.let { round(it) } }) { attempt { service.startShortcut(s, null, null) } }
-                }
-        }
+    fun shortcuts(app: App): List<Quick> = offers(ShortcutQuery().setPackage(app.component.packageName).setQueryFlags(ShortcutQuery.FLAG_MATCH_DYNAMIC or ShortcutQuery.FLAG_MATCH_MANIFEST))
+        .filter { it.isEnabled }.sortedBy { it.rank }.take(4).map(::quick)
+
+    /** One of them that has a place of its own on the home screen. */
+    fun pinned(pkg: String, id: String): Quick? = pin(pkg, id)?.let(::quick)
+
+    private fun pin(pkg: String, id: String) = offers(ShortcutQuery().setPackage(pkg).setShortcutIds(listOf(id)).setQueryFlags(ShortcutQuery.FLAG_MATCH_PINNED)).firstOrNull()
+
+    private fun offers(which: ShortcutQuery): List<ShortcutInfo> = try {
+        if (service.hasShortcutHostPermission()) service.getShortcuts(which, Process.myUserHandle()).orEmpty() else emptyList()
     } catch (_: Exception) {
         emptyList()
     }
 
+    /** Only what things can be shared with has a category: people and groups. */
+    private fun quick(s: ShortcutInfo) = Quick(s.`package`, s.id, s.shortLabel.toString(), !s.categories.isNullOrEmpty()) { service.getShortcutIconDrawable(s, 0)?.let { round(it) } }
+
     fun shortcutIcon(pkg: String, id: String, shape: String): Bitmap? = icons["$pkg/$id|$shape"] ?: try {
-        val query = LauncherApps.ShortcutQuery().setPackage(pkg).setShortcutIds(listOf(id)).setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
-        val info = service.getShortcuts(query, Process.myUserHandle())?.firstOrNull()
-        info?.let { service.getShortcutIconDrawable(it, 0) }?.let { draw(it, shape) }?.also { icons["$pkg/$id|$shape"] = it }
+        pin(pkg, id)?.let { service.getShortcutIconDrawable(it, 0) }?.let { draw(it, shape) }?.also { icons["$pkg/$id|$shape"] = it }
     } catch (_: Exception) {
         null
     }
 
-    fun openShortcut(pkg: String, id: String) = attempt { service.startShortcut(pkg, id, null, null, Process.myUserHandle()) }
+    /** Does what [q] says. If that fails, somebody else tells so when it is to be [quiet]. */
+    fun start(q: Quick, from: View?, quiet: Boolean = false) = attempt(quiet) { service.startShortcut(q.app, q.id, null, from?.growing(), Process.myUserHandle()) }
 
-    private fun attempt(action: () -> Unit): Boolean = try {
+    /**
+     * Does what [q] says on top of the first screen of its [app], and closes what else is open there, as Android itself does for what an app always offers.
+     * Otherwise an app that was once started with this very wish only comes back as it was left, whatever it showed by then.
+     */
+    fun fresh(app: App, q: Quick, from: View?): Boolean {
+        // The screen of a call has to stay.
+        if (context.getSystemService(AudioManager::class.java).mode == AudioManager.MODE_NORMAL)
+            attempt(quiet = true) { context.startActivity(Intent.makeRestartActivityTask(app.component), from?.growing()) }
+        return start(q, from, quiet = true)
+    }
+
+    private fun attempt(quiet: Boolean = false, action: () -> Unit): Boolean = try {
         action()
         true
     } catch (_: Exception) {
-        Toast.makeText(context, "Couldn’t open that app", Toast.LENGTH_SHORT).show()
+        if (!quiet) Toast.makeText(context, "Couldn’t open that app", Toast.LENGTH_SHORT).show()
         false
     }
 

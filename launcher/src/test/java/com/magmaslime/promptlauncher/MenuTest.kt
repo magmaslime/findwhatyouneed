@@ -103,7 +103,7 @@ class MenuTest : MessengerTest() {
         hold("Browser")
         shot("23-menu-two")
         press("New tab")
-        assertEquals(listOf("New tab"), LauncherAppsWithShortcuts.started)
+        assertEquals(listOf("New tab"), asked())
         assertNull(home.showing)
     }
 
