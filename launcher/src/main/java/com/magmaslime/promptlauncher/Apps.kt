@@ -19,6 +19,8 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Process
 import android.provider.MediaStore
 import android.view.View
@@ -38,8 +40,8 @@ class App(val id: String, val label: String, val info: LauncherActivityInfo) {
     val component: ComponentName get() = info.componentName
 }
 
-/** Something [app] does when asked from outside, such as writing to one [person]. [picture] is not for the main thread. */
-class Quick(val app: String, val id: String, val name: String, val person: Boolean, val picture: () -> Bitmap?)
+/** Something [app] does when asked from outside, such as writing to one [person]. It offers that since it was [made]. [picture] is not for the main thread. */
+class Quick(val app: String, val id: String, val name: String, val person: Boolean, val made: Long = 0, val picture: () -> Bitmap?)
 
 class Apps(private val context: Context) {
     private val service = context.getSystemService(LauncherApps::class.java)
@@ -134,8 +136,10 @@ class Apps(private val context: Context) {
     }
 
     /** What the app offers when held, such as "New message". Android only tells the default launcher. */
-    fun shortcuts(app: App): List<Quick> = offers(ShortcutQuery().setPackage(app.component.packageName).setQueryFlags(ShortcutQuery.FLAG_MATCH_DYNAMIC or ShortcutQuery.FLAG_MATCH_MANIFEST))
-        .filter { it.isEnabled }.sortedBy { it.rank }.take(4).map(::quick)
+    fun shortcuts(app: App): List<Quick> = offers(app).map(::quick)
+
+    fun offers(app: App): List<ShortcutInfo> = offers(ShortcutQuery().setPackage(app.component.packageName).setQueryFlags(ShortcutQuery.FLAG_MATCH_DYNAMIC or ShortcutQuery.FLAG_MATCH_MANIFEST))
+        .filter { it.isEnabled }.sortedBy { it.rank }.take(4)
 
     /** One of them that has a place of its own on the home screen. */
     fun pinned(pkg: String, id: String): Quick? = pin(pkg, id)?.let(::quick)
@@ -149,7 +153,7 @@ class Apps(private val context: Context) {
     }
 
     /** Only what things can be shared with has a category: people and groups. */
-    private fun quick(s: ShortcutInfo) = Quick(s.`package`, s.id, s.shortLabel.toString(), !s.categories.isNullOrEmpty()) { service.getShortcutIconDrawable(s, 0)?.let { round(it) } }
+    private fun quick(s: ShortcutInfo) = Quick(s.`package`, s.id, s.shortLabel.toString(), !s.categories.isNullOrEmpty(), s.lastChangedTimestamp) { service.getShortcutIconDrawable(s, 0)?.let { round(it) } }
 
     fun shortcutIcon(pkg: String, id: String, shape: String): Bitmap? = icons["$pkg/$id|$shape"] ?: try {
         pin(pkg, id)?.let { service.getShortcutIconDrawable(it, 0) }?.let { draw(it, shape) }?.also { icons["$pkg/$id|$shape"] = it }
@@ -157,8 +161,20 @@ class Apps(private val context: Context) {
         null
     }
 
-    /** Does what [q] says. If that fails, somebody else tells so when it is to be [quiet]. */
-    fun start(q: Quick, from: View?, quiet: Boolean = false) = attempt(quiet) { service.startShortcut(q.app, q.id, null, from?.growing(), Process.myUserHandle()) }
+    /** Does what [q] says. If that fails, somebody else tells so when it is to be [quiet]. In a [window] of its own, what else the app has open doesn't matter. */
+    fun start(q: Quick, from: View?, quiet: Boolean = false, window: Boolean = false) = attempt(quiet) {
+        val how = from?.growing() ?: Bundle()
+        // Android listens to this, but has no name for it that apps can use.
+        if (window) how.putBoolean("android:activity.applyMultipleTaskFlagForShortcut", true)
+        service.startShortcut(q.app, q.id, null, how, Process.myUserHandle())
+    }
+
+    /** Does what [q] says, and tells what that asks its app for. */
+    fun look(q: Quick, from: View?, seen: (Intent) -> Unit): Boolean = Build.VERSION.SDK_INT >= 31 && try {
+        service.getShortcutIntent(q.app, q.id, null, Process.myUserHandle())?.let { context.follow(it, from, seen) } == true
+    } catch (_: Exception) {
+        false
+    }
 
     /**
      * Does what [q] says on top of the first screen of its [app], and closes what else is open there, as Android itself does for what an app always offers.

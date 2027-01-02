@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.app.Person
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.LauncherApps
@@ -17,7 +18,9 @@ import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
 import android.os.UserHandle
 import android.provider.Settings
 import android.widget.TextView
@@ -29,6 +32,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowLauncherApps
+import org.robolectric.shadows.ShadowPendingIntent
 
 /** Apps that offer something when held, with a picture of it. */
 @Implements(LauncherApps::class)
@@ -49,8 +53,13 @@ class LauncherAppsWithShortcuts : ShadowLauncherApps() {
     @Implementation
     override fun startShortcut(pkg: String, id: String, from: Rect?, options: Bundle?, user: UserHandle) {
         if (id in gone) throw ActivityNotFoundException()
-        start(Intent("go").setPackage(pkg).putExtra("to", id))
+        val own = options?.getBoolean("android:activity.applyMultipleTaskFlagForShortcut") == true
+        start(ask(pkg, id).addFlags(if (own) Intent.FLAG_ACTIVITY_MULTIPLE_TASK else 0))
     }
+
+    @Implementation
+    protected fun getShortcutIntent(pkg: String, id: String, options: Bundle?, user: UserHandle): PendingIntent? =
+        if (id in gone) null else PendingIntent.getActivity(RuntimeEnvironment.getApplication(), id.hashCode(), ask(pkg, id), PendingIntent.FLAG_IMMUTABLE)
 
     @Implementation
     protected fun startMainActivity(app: ComponentName, user: UserHandle, from: Rect?, options: Bundle?) = start(Intent.makeMainActivity(app))
@@ -62,6 +71,21 @@ class LauncherAppsWithShortcuts : ShadowLauncherApps() {
 
         /** What an app offers and can't do any more. */
         val gone = mutableSetOf<String>()
+
+        /** Apps that are asked for what they offer by a link, up to the id. */
+        val links = HashMap<String, String>()
+
+        private fun ask(pkg: String, id: String) = (links[pkg]?.let { Intent(Intent.ACTION_VIEW, Uri.parse(it + id)) } ?: Intent("go").putExtra("to", id)).setPackage(pkg)
+    }
+}
+
+/** Android tells whoever follows a way what was asked for at the end of it. */
+@Implements(PendingIntent::class)
+class TellingWay : ShadowPendingIntent() {
+    @Implementation
+    override fun send(from: Context?, code: Int, more: Intent?, then: PendingIntent.OnFinished?, on: Handler?, permission: String?, how: Bundle?) {
+        super.send(from, code, more, then, on, permission, how)
+        callLastOnFinished(savedIntent, 0, null, null)
     }
 }
 
@@ -77,7 +101,7 @@ fun face(name: String): Bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_
     c.drawCircle(48f, 40f, 16f, p)
 }
 
-@Config(shadows = [LauncherAppsWithShortcuts::class])
+@Config(shadows = [LauncherAppsWithShortcuts::class, TellingWay::class])
 abstract class MessengerTest : HomeTest() {
     protected lateinit var listener: Badges
     protected val minute = 60_000L
@@ -125,13 +149,17 @@ abstract class MessengerTest : HomeTest() {
     @After fun hush() {
         LauncherAppsWithShortcuts.offered.clear()
         LauncherAppsWithShortcuts.gone.clear()
+        LauncherAppsWithShortcuts.links.clear()
         if (this::listener.isInitialized) listener.onListenerDisconnected()
         settle()
     }
 
     /** What other apps were asked for since the last time: something they offer, a link, the way of a notification, or only to come, maybe with everything closed that was open. */
     protected fun asked() = generateSequence { shadowOf(app).nextStartedActivity }.toList().asReversed()
-        .map { it.getStringExtra("to") ?: it.dataString ?: it.`package` ?: it.component!!.packageName + if (it.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0) " from its start" else "" }
+        .map {
+            (it.getStringExtra("to") ?: it.dataString ?: it.`package` ?: it.component!!.packageName) +
+                (if (it.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0) " from its start" else "") + if (it.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK != 0) " in a window of its own" else ""
+        }
 
     protected fun hold(name: String) {
         val (x, y) = icon(name)

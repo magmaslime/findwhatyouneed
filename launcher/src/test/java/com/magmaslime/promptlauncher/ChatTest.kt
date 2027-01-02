@@ -154,12 +154,13 @@ class ChatTest : MessengerTest() {
         assertEquals(emptyList<String>(), said())
         nothingWasOpened()
         press("Open")
-        assertEquals(listOf("Grandma and grandpa"), asked())
+        assertEquals("Grandma and grandpa", asked().first())
         assertNull(home.showing)
         // A tap goes there at once, as before.
         hold("Chat")
+        asked()
         press("Tom")
-        assertEquals("app.chat2", shadowOf(app).nextStartedActivity.`package`)
+        assertEquals("app.chat2", asked().first())
     }
 
     /** It grows out of what was touched, and has all its corners on the way. */

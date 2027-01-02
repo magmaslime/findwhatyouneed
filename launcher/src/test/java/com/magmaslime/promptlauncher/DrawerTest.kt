@@ -309,7 +309,9 @@ class DrawerTest : HomeTest() {
         type("bright")
         shot("2-settings")
         press("Display")
-        assertEquals("android.settings.DISPLAY_SETTINGS", shadowOf(app).nextStartedActivity.action)
+        val settings = shadowOf(app).nextStartedActivity
+        assertEquals("android.settings.DISPLAY_SETTINGS", settings.action)
+        assertTrue("it would end with home and miss in the recent apps", settings.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
         type("5 km")
         assertNotNull(text("3.107 mi"))
         shot("2-units")

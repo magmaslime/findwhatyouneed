@@ -96,6 +96,11 @@ class Root(private val home: HomeActivity) : FrameLayout(home) {
 
     private fun pagerTop() = home.pager.inWindow().top
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        home.door.see(hidden = visibility != VISIBLE)
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         nowX = ev.x
         nowY = ev.y

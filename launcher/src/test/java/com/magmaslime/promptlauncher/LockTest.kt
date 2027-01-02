@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Looper
 import android.os.Process
@@ -60,7 +61,9 @@ class LockTest : HomeTest() {
         val admin = ComponentName(app, LockAdmin::class.java)
         lockScreen()
         pressInDialog(AlertDialog.BUTTON_NEUTRAL)
-        assertEquals("android.app.action.ADD_DEVICE_ADMIN", shadowOf(app).nextStartedActivity.action)
+        val page = shadowOf(app).nextStartedActivity
+        assertEquals("android.app.action.ADD_DEVICE_ADMIN", page.action)
+        assertEquals("Android closes that page at once if it isn’t part of home", 0, page.flags and Intent.FLAG_ACTIVITY_NEW_TASK)
         assertFalse(Lock.ready(app))
         shadowOf(manager).setActiveAdmin(admin)
         assertTrue(Lock.ready(app))

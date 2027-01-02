@@ -137,7 +137,7 @@ class Paper(private val home: HomeActivity) {
                     home.toast("Wallpaper changed")
                     if (!home.isDestroyed && look()) home.render()
                 }
-                !home.startSafely(Live.preview(home)) && !home.startSafely(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)) ->
+                !home.startSafely(Live.preview(home), ours = true) && !home.startSafely(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)) ->
                     home.toast("This phone doesn’t offer live wallpapers")
             }
         }

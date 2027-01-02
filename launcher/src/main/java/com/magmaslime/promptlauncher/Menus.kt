@@ -59,6 +59,8 @@ fun HomeActivity.itemMenu(h: Held) {
     }
     if (app != null && apps.removable(app)) tool("Uninstall", "Uninstall", R.drawable.ic_trash, danger = true) { apps.uninstall(app) }
 
+    if (app != null && !editing && door.trouble(app)) row("Didn’t Open? Copy a Report", R.drawable.ic_paste) { door.report(app) }
+
     val within = if (item.type == "folder") item.apps.mapNotNull { apps[it] } else listOfNotNull(app)
     val messages = if (editing) emptyList() else Badges.messages(within.map { it.component.packageName }.distinct())
     val quick = if (editing || app == null) emptyList() else apps.shortcuts(app)

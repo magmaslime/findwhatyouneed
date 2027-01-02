@@ -125,7 +125,7 @@ fun HomeActivity.allow(page: String) {
 fun HomeActivity.askHowToLock() {
     fun use(way: String) {
         Lock.choose(this, way)
-        if (Lock.ready(this)) toast("Done. The gesture works now") else if (!startSafely(Lock.permission(this))) toast("This phone doesn’t offer that. Try the other way")
+        if (Lock.ready(this)) toast("Done. The gesture works now") else if (!startSafely(Lock.permission(this), ours = true)) toast("This phone doesn’t offer that. Try the other way")
     }
     AlertDialog.Builder(this).setTitle("How should it lock?")
         .setMessage("Go black first: the screen goes black right away and turns off about 10 seconds later. Your fingerprint keeps working. Until it’s off, a touch brings the screen back.\n\n" +
@@ -157,7 +157,7 @@ fun HomeActivity.askForLockScreen(done: () -> Unit) {
         }
     }
     if (live) ask.setNeutralButton("Live") { _, _ ->
-        if (!startSafely(Live.preview(this))) toast("This phone doesn’t offer live wallpapers")
+        if (!startSafely(Live.preview(this), ours = true)) toast("This phone doesn’t offer live wallpapers")
     }
     ask.show()
 }

@@ -127,6 +127,11 @@ class Store(context: Context) {
         get() = prefs.getBoolean("offeredPeople", false)
         set(v) = prefs.edit().putBoolean("offeredPeople", v).apply()
 
+    /** What was seen to open chats in some apps, as a link with marks in place of what is different from chat to chat. */
+    var likes: Map<String, String>
+        get() = read("likes")?.let { o -> o.keys().asSequence().associateWith { o.optString(it) } }.orEmpty()
+        set(v) = prefs.edit().putString("likes", JSONObject(v).toString()).apply()
+
     /** Kept out of the app list, and out of suggestions. */
     var hidden: Set<String>
         get() = prefs.getStringSet("hidden", null).orEmpty().toSet()

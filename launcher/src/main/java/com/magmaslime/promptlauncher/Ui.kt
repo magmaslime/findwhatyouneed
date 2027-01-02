@@ -16,6 +16,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.text.format.DateFormat
@@ -133,21 +135,24 @@ fun View.growing(): Bundle? = growth()?.toBundle()
 
 private fun View.growth() = if (isAttachedToWindow) ActivityOptions.makeScaleUpAnimation(this, 0, 0, width, height) else null
 
-/** Goes to a screen outside the launcher. False if this phone has none for it. */
-fun Context.startSafely(i: Intent, from: View? = null) = try {
-    startActivity(i, from?.growing())
+/**
+ * Goes to a screen outside the launcher. It doesn't belong to home, so it stays open when someone goes there.
+ * Only what is asked for the launcher itself is [ours]: Android shows some of that nowhere else. False if this phone has none for it.
+ */
+fun Context.startSafely(i: Intent, from: View? = null, ours: Boolean = false) = try {
+    startActivity(if (ours) i else i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), from?.growing())
     true
 } catch (_: Exception) {
     false
 }
 
-/** Goes where another app's [way] leads. False if it leads nowhere any more. */
-fun Context.follow(way: PendingIntent, from: View?): Boolean {
+/** Goes where another app's [way] leads, and tells what was [seen] to be asked for there. False if it leads nowhere any more. */
+fun Context.follow(way: PendingIntent, from: View?, seen: (Intent) -> Unit = {}): Boolean {
     val how = from?.growth() ?: ActivityOptions.makeBasic()
     // Android wants to hear that the other app may come to the front for this.
     if (Build.VERSION.SDK_INT >= 34) how.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
     return try {
-        way.send(this, 0, null, null, null, null, how.toBundle())
+        way.send(this, 0, null, { _, what, _, _, _ -> what?.let(seen) }, Handler(Looper.getMainLooper()), null, how.toBundle())
         true
     } catch (_: PendingIntent.CanceledException) {
         false

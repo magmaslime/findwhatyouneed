@@ -89,10 +89,6 @@ class HomeActivity : Activity(), Blocks.Actions {
     /** Something else is in front. */
     var away = false
         private set
-
-    /** Nothing else is, nor is anything about to be. */
-    var front = false
-        private set
     val main = Handler(Looper.getMainLooper())
 
     val paper = Paper(this)
@@ -209,12 +205,17 @@ class HomeActivity : Activity(), Blocks.Actions {
 
     override fun onPause() {
         super.onPause()
-        front = false
+        door.see(Door.Home.COVERED)
+    }
+
+    override fun onTopResumedActivityChanged(top: Boolean) {
+        super.onTopResumedActivityChanged(top)
+        door.top = top
     }
 
     override fun onResume() {
         super.onResume()
-        front = true
+        door.see(Door.Home.FRONT)
         rate.askAgain()
         // What was changed in Settings meanwhile can show here.
         val could = couldListen
@@ -235,7 +236,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     override fun onStop() {
         super.onStop()
         away = true
-        door.stop()
+        door.see(Door.Home.GONE)
         widgets.stop()
         Badges.seen = false
         main.removeCallbacks(clock)
@@ -272,7 +273,7 @@ class HomeActivity : Activity(), Blocks.Actions {
     /** The Home button was pressed. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        door.stop()
+        door.called()
         showing?.dismiss()
         folder?.close()
         allApps.close()

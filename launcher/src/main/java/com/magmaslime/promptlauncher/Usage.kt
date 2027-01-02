@@ -51,6 +51,19 @@ class Usage(private val context: Context, private val store: Store) {
         emptyMap()
     }
 
+    /** Which screens came to the front and left it again, and how many milliseconds after [start]. */
+    fun screens(start: Long, end: Long): List<String> {
+        if (!hasAccess()) return listOf("no usage access")
+        val events = context.getSystemService(UsageStatsManager::class.java).queryEvents(start, end) ?: return emptyList()
+        val e = UsageEvents.Event()
+        return buildList {
+            while (events.hasNextEvent()) {
+                events.getNextEvent(e)
+                if (e.eventType == OPENED || e.eventType == LEFT) add("+${e.timeStamp - start} ${e.className} ${if (e.eventType == OPENED) "came" else "left"}")
+            }
+        }
+    }
+
     private val found = ArrayList<Opened>()
     private var last = ""
 
